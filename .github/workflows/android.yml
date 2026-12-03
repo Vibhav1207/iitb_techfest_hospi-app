@@ -44,6 +44,7 @@ jobs:
       # A release asset is a normal download link, unlike the binary file view in the repo.
       - name: Publish APK to the "latest APK" release
         uses: softprops/action-gh-release@v2
+        continue-on-error: true
         with:
           tag_name: apk-latest
           name: TechFest Group Pass — latest APK

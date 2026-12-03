@@ -6,6 +6,10 @@ whole group.
 
 ## Android APK
 
+**Download (public, no sign-in):** https://techfest-group-pass-apk-t3r1z5-preview.freebuff.site
+— the page in [`site/`](site/) is deployed to Freebuff Sites and serves the APK with the Android MIME
+  type, so phones download and install it.
+
 **Download:** [latest APK release](https://github.com/Vibhav1207/iitb_techfest_hospi-app/releases/latest)
 — the CI job attaches `app-debug.apk` as a release asset, which is a normal download (the file view in
 the repo shows raw bytes instead).
