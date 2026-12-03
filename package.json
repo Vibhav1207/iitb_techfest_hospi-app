@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node server/index.js",
+    "build:worker": "esbuild worker/index.js --bundle --format=esm --platform=neutral --target=es2022 --outfile=worker/dist/index.js",
     "cap:sync": "cap sync android",
     "apk": "cd android && ./gradlew assembleDebug"
   },
@@ -15,6 +16,10 @@
     "@capacitor/cli": "^6.2.4",
     "@capacitor/core": "^6.2.4",
     "express": "^4.19.2",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

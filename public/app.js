@@ -2,9 +2,10 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const TOKEN_KEY = 'tf.token';
 const API_BASE_KEY = 'tf.apiBase';
 
-// In the Android APK the UI is bundled locally, so the server has to be configured.
 const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
-const apiBase = () => (localStorage.getItem(API_BASE_KEY) || '').replace(/\/+$/, '');
+// config.js supplies the hosted API; a device can still override it from the "Server" button.
+const apiBase = () =>
+  (localStorage.getItem(API_BASE_KEY) || window.__API_BASE__ || '').replace(/\/+$/, '');
 
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let me = null;
@@ -505,7 +506,7 @@ async function boot() {
     $('#serverBtn')?.classList.remove('hidden');
     $('#apkLink')?.classList.add('hidden');
   }
-  if (isNative && !apiBase()) {
+  if (!apiBase()) {
     openServerSetup(true);
     return;
   }

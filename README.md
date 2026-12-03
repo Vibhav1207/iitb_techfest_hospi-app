@@ -24,10 +24,10 @@ Debug-signed, ~3.6 MB, Android 5.1+. The repo is private, so GitHub downloads ne
 account.
 
 1. Copy the APK to the phone and install it (allow "install from unknown sources").
-2. On first launch the app asks for the **server address** — the machine running `npm start`, e.g.
-   `http://192.168.1.20:3000` on the same Wi-Fi, or your hosted HTTPS URL.
-3. Sign in with a booking email. The QR, group joining and the Google Sheet update all go through
-   that server, so the sheet stays authoritative.
+2. Open it and sign in with a booking email — **nothing to configure**. The app ships with the
+   hosted API address from [`public/config.js`](public/config.js).
+3. Every guest shares that one backend, so nobody types a server URL. The **Server** button in the
+   header can still override it on a device (handy to test a local `npm start`).
 
 Rebuild after changing `public/`:
 
@@ -42,7 +42,18 @@ builds the same APK on every push to `main` and uploads it as the `techfest-grou
 so you can download a fresh APK without a local toolchain. The APK is debug-signed: for Play Store or
 wide distribution, build a signed release (`./gradlew assembleRelease`) with your own keystore.
 
-## Run
+## Backend (two ways to run the same API)
+
+**Hosted — what the APK uses.** [`worker/index.js`](worker/index.js) is the same API on Cloudflare
+Workers with D1 for group state:
+
+- API: https://techfest-group-pass-api-x9gfsz-preview.freebuff.site
+- Rebuild and redeploy: `npm run build:worker`, then deploy `worker.deploy.json` (Freebuff Sites,
+  site `7c4a1f92-3b58-4e07-a9d3-1e9b52c8f604`).
+- Sheet write-back needs `GOOGLE_SERVICE_ACCOUNT_JSON` added as a secret to that site's **preview**
+  environment (same service-account JSON as below).
+
+**Local.** `server/index.js` is the Express version:
 
 ```bash
 npm install
