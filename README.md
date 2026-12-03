@@ -6,7 +6,13 @@ whole group.
 
 ## Android APK
 
-Download: [`apk/techfest-group-pass.apk`](apk/techfest-group-pass.apk) (debug-signed, ~3.6 MB, Android 5.1+).
+**Direct download:** https://raw.githubusercontent.com/Vibhav1207/iitb_techfest_hospi-app/main/apk/techfest-group-pass.apk
+
+(On GitHub, `apk/techfest-group-pass.apk` opens as a binary file preview — use the **Raw** / download
+button, or the direct link above. To give people a normal download page, attach the file to a GitHub
+**Release**.)
+
+Debug-signed, ~3.6 MB, Android 5.1+.
 
 1. Copy the APK to the phone and install it (allow "install from unknown sources").
 2. On first launch the app asks for the **server address** — the machine running `npm start`, e.g.
