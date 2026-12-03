@@ -6,13 +6,18 @@ whole group.
 
 ## Android APK
 
-**Direct download:** https://raw.githubusercontent.com/Vibhav1207/iitb_techfest_hospi-app/main/apk/techfest-group-pass.apk
+**Download:** [latest APK release](https://github.com/Vibhav1207/iitb_techfest_hospi-app/releases/latest)
+— the CI job attaches `app-debug.apk` as a release asset, which is a normal download (the file view in
+the repo shows raw bytes instead).
 
-(On GitHub, `apk/techfest-group-pass.apk` opens as a binary file preview — use the **Raw** / download
-button, or the direct link above. To give people a normal download page, attach the file to a GitHub
-**Release**.)
+Other ways to get it:
 
-Debug-signed, ~3.6 MB, Android 5.1+.
+- from the running server: `http://<your-server>:3000/download/apk`
+- the file in this repo: `apk/techfest-group-pass.apk` (use **Raw** on the GitHub page)
+- the `techfest-group-pass-apk` artifact of the latest Actions run
+
+Debug-signed, ~3.6 MB, Android 5.1+. The repo is private, so GitHub downloads need a signed-in
+account.
 
 1. Copy the APK to the phone and install it (allow "install from unknown sources").
 2. On first launch the app asks for the **server address** — the machine running `npm start`, e.g.

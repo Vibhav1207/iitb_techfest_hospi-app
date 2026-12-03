@@ -501,7 +501,10 @@ $('#serverBtn')?.addEventListener('click', () => openServerSetup(false));
 /* ---------------------------------- boot ---------------------------------- */
 
 async function boot() {
-  if (isNative) $('#serverBtn')?.classList.remove('hidden');
+  if (isNative) {
+    $('#serverBtn')?.classList.remove('hidden');
+    $('#apkLink')?.classList.add('hidden');
+  }
   if (isNative && !apiBase()) {
     openServerSetup(true);
     return;

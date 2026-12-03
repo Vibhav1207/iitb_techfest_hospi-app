@@ -340,6 +340,15 @@ app.post('/api/group/join', async (req, res, next) => {
   }
 });
 
+/* -------------------------------- download ------------------------------- */
+
+const APK_PATH = path.resolve('apk/techfest-group-pass.apk');
+app.get('/download/apk', (req, res) => {
+  res.download(APK_PATH, 'techfest-group-pass.apk', (err) => {
+    if (err && !res.headersSent) res.status(404).send('The APK has not been built yet.');
+  });
+});
+
 /* -------------------------------- static --------------------------------- */
 
 const publicDir = path.resolve('public');
