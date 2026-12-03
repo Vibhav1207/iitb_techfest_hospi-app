@@ -1,11 +1,8 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const TOKEN_KEY = 'tf.token';
-const API_BASE_KEY = 'tf.apiBase';
 
-const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
-// config.js supplies the hosted API; a device can still override it from the "Server" button.
-const apiBase = () =>
-  (localStorage.getItem(API_BASE_KEY) || window.__API_BASE__ || '').replace(/\/+$/, '');
+// config.js bakes in the API address; guests never enter one.
+const apiBase = () => String(window.__API_BASE__ || '').replace(/\/+$/, '');
 
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let me = null;
@@ -137,12 +134,9 @@ function passCard(pass, membership) {
           : ''
       }
       <p class="mono center small">${esc(membership.code)}</p>
-      <p class="muted center small">Scan this QR at the gate — it is your group's pass.</p>
       ${seatMeter(membership)}
       ${roster(membership)}
-      <p class="lock-note">
-        Your own booking QR is locked while you are in this group. Only the leader's QR is scanned.
-      </p>
+      <p class="lock-note">Your own QR is locked. Only this group QR is scanned.</p>
     </article>`;
   }
 
@@ -152,15 +146,10 @@ function passCard(pass, membership) {
       pass.generated
         ? `<div class="qr-frame"><img alt="Entry QR code for ${esc(pass.payload)}" src="${pass.svg}" /></div>
            <p class="mono center small">${esc(pass.payload)}</p>
-           <p class="muted center small">
-             Permanent QR — show this at the gate.${
-               pass.source === 'local' ? ' Saved on the server only; the sheet is not updated.' : ''
-             }
-           </p>`
+           <p class="muted center small">Permanent QR — show this at the gate.</p>`
         : `<div class="qr-empty">
-             <p>No QR yet. Generate it once — the code never changes, so the same QR works all weekend.</p>
+             <p>No QR yet. Generate it once — it never changes.</p>
              <button class="btn btn-primary" id="generateBtn" type="button">Generate QR pass</button>
-             <p class="hint">Generating marks <b>QR Generated = Yes</b> on your sheet row.</p>
            </div>`
     }
     <p id="passMsg" class="msg hidden"></p>
@@ -219,10 +208,6 @@ function joinGroupCard() {
         <button class="btn btn-scan" type="button" data-scan>Scan QR</button>
       </div>
       <button class="btn" type="submit">Join group</button>
-      <p class="hint">
-        The leader's QR must be generated first. Joining locks your own QR — you enter with the
-        group's.
-      </p>
       <p id="joinAnotherMsg" class="msg hidden"></p>
     </form>
   </article>`;
@@ -344,8 +329,8 @@ function renderJoinResult(group, member) {
     ${seatMeter(group)}
     ${roster(group)}
     <p class="lock-note">
-      Entry is on ${esc(group.leader)}'s QR — no separate pass, and this is the only QR for your
-      group. Group code <span class="mono">${esc(group.code)}</span>.
+      Entry is on ${esc(group.leader)}'s QR. Group code
+      <span class="mono">${esc(group.code)}</span>.
     </p>
   `;
 }
@@ -455,61 +440,9 @@ $('#scanner').addEventListener('click', (event) => {
   if (event.target === $('#scanner')) stopScanner();
 });
 
-/* ------------------------------ server setup ------------------------------ */
-
-function openServerSetup(force) {
-  $('#loginView').classList.remove('hidden');
-  $('#appView').classList.add('hidden');
-  $('#appView').innerHTML = '';
-  $('#signOut').classList.add('hidden');
-  $('#serverPanel').classList.remove('hidden');
-  if (force) {
-    $('#loginPanel').classList.add('hidden');
-    $('#joinPanel').classList.add('hidden');
-  }
-  $('#serverUrl').value = apiBase();
-}
-
-function closeServerSetup() {
-  $('#serverPanel').classList.add('hidden');
-  $('#loginPanel').classList.remove('hidden');
-  $('#joinPanel').classList.remove('hidden');
-}
-
-$('#serverForm')?.addEventListener('submit', (event) => {
-  event.preventDefault();
-  const raw = $('#serverUrl').value.trim().replace(/\/+$/, '');
-  hideMsg('#serverMsg');
-  if (!/^https?:\/\/[^\s]+$/i.test(raw)) {
-    showMsg(
-      '#serverMsg',
-      'Include http:// or https:// and the port, e.g. http://192.168.1.20:3000',
-      'error'
-    );
-    return;
-  }
-  localStorage.setItem(API_BASE_KEY, raw);
-  token = '';
-  me = null;
-  localStorage.removeItem(TOKEN_KEY);
-  closeServerSetup();
-  toast('Server saved.', 'ok');
-  boot();
-});
-
-$('#serverBtn')?.addEventListener('click', () => openServerSetup(false));
-
 /* ---------------------------------- boot ---------------------------------- */
 
 async function boot() {
-  if (isNative) {
-    $('#serverBtn')?.classList.remove('hidden');
-    $('#apkLink')?.classList.add('hidden');
-  }
-  if (!apiBase()) {
-    openServerSetup(true);
-    return;
-  }
   if (!token) {
     showLogin();
     return;

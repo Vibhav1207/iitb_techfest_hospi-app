@@ -26,8 +26,9 @@ account.
 1. Copy the APK to the phone and install it (allow "install from unknown sources").
 2. Open it and sign in with a booking email — **nothing to configure**. The app ships with the
    hosted API address from [`public/config.js`](public/config.js).
-3. Every guest shares that one backend, so nobody types a server URL. The **Server** button in the
-   header can still override it on a device (handy to test a local `npm start`).
+3. Every guest shares that one backend, so nobody types a server URL. There is no server field in
+   the app; to change the backend, edit the single line in [`public/config.js`](public/config.js)
+   and rebuild.
 
 Rebuild after changing `public/`:
 
