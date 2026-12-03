@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TechFest · Group Pass</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="ambient" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark">TF</span>
+        <span>TechFest <b>Group Pass</b></span>
+      </a>
+      <div class="topbar-actions">
+        <button id="serverBtn" class="btn btn-ghost hidden" type="button">Server</button>
+        <button id="signOut" class="btn btn-ghost hidden" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section id="loginView" class="view">
+        <div class="hero">
+          <p class="eyebrow">Entry passes</p>
+          <h1>One QR for<br />the whole crew.</h1>
+          <p class="lede">
+            Sign in with the email on your booking to open your permanent gate pass. Friends join your
+            group with your QR — no second booking needed.
+          </p>
+        </div>
+
+        <div class="panel hidden" id="serverPanel">
+          <h2 class="panel-title">Connect to your TechFest server</h2>
+          <form id="serverForm" class="stack">
+            <label class="label" for="serverUrl">Server address</label>
+            <input
+              id="serverUrl"
+              class="input"
+              placeholder="http://192.168.1.20:3000"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="btn btn-primary" type="submit">Connect</button>
+            <p class="hint">
+              Where the pass server runs — it checks the guest list and marks QR codes in your Google
+              Sheet.
+            </p>
+            <p id="serverMsg" class="msg hidden"></p>
+          </form>
+        </div>
+
+        <div class="panel" id="loginPanel">
+          <h2 class="panel-title">Sign in with your booking email</h2>
+          <form id="loginForm" class="stack">
+            <label class="label" for="loginEmail">Email</label>
+            <input id="loginEmail" class="input" type="email" placeholder="you@example.com" autocomplete="email" required />
+            <button class="btn btn-primary" type="submit">Open my pass</button>
+            <p id="loginMsg" class="msg hidden"></p>
+          </form>
+          <p class="hint">Try <code>test1@techfest.org</code> or <code>pay_test_0002@test.techfest.org</code>.</p>
+        </div>
+
+        <div class="panel panel-slim" id="joinPanel">
+          <h2 class="panel-title">Joining a friend's group?</h2>
+          <p class="hint">No booking of your own? Scan the leader's QR or type the group code.</p>
+          <form id="joinForm" class="stack">
+            <label class="label" for="joinCode">Group code from the leader's QR</label>
+            <div class="row">
+              <input id="joinCode" class="input" placeholder="pay_live_0010" autocomplete="off" />
+              <button class="btn btn-scan" type="button" id="scanBtn">Scan QR</button>
+            </div>
+            <div class="grid2">
+              <div>
+                <label class="label" for="joinName">Your name</label>
+                <input id="joinName" class="input" placeholder="Riya" autocomplete="name" />
+              </div>
+              <div>
+                <label class="label" for="joinEmail">Your email</label>
+                <input id="joinEmail" class="input" type="email" placeholder="riya@example.com" autocomplete="email" />
+              </div>
+            </div>
+            <button class="btn" type="submit">Join group</button>
+            <p id="joinMsg" class="msg hidden"></p>
+          </form>
+          <div id="joinResult" class="result hidden"></div>
+        </div>
+      </section>
+
+      <section id="appView" class="view hidden"></section>
+    </main>
+
+    <div id="scanner" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>Scan group QR</h3>
+          <button class="btn btn-ghost" id="closeScanner" type="button">Close</button>
+        </div>
+        <div class="video-wrap">
+          <video id="scannerVideo" playsinline muted></video>
+          <div class="scan-frame" aria-hidden="true"></div>
+        </div>
+        <p id="scannerMsg" class="hint">Hold the leader's QR inside the frame.</p>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

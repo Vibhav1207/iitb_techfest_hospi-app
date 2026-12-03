@@ -1,0 +1,20 @@
+{
+  "name": "techfest-group-pass",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TechFest entry passes: email login from the Google Sheet, permanent payment-ID QR, and group joining.",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "cap:sync": "cap sync android",
+    "apk": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/cli": "^6.2.4",
+    "@capacitor/core": "^6.2.4",
+    "express": "^4.19.2",
+    "qrcode": "^1.5.4"
+  }
+}

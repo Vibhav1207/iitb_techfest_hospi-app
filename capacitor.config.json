@@ -1,0 +1,12 @@
+{
+  "appId": "org.techfest.grouppass",
+  "appName": "TechFest Group Pass",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TechFest Group Pass</string>
+    <string name="title_activity_main">TechFest Group Pass</string>
+    <string name="package_name">org.techfest.grouppass</string>
+    <string name="custom_url_scheme">org.techfest.grouppass</string>
+</resources>
