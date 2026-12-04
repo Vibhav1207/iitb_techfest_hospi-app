@@ -7,9 +7,22 @@ const webApiBase = () => {
   return String(raw).replace(/\/+$/, '');
 };
 
-let leader = null; // { booking, allotted, rooms, members }
-let pendingMembers = []; // array of booking objects added to group
-let lastAllotment = null; // { booking, rooms, members }
+const ICONS = {
+  qr: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M17 17h4v4h-4z"/></svg>`,
+  mail: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+  users: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+  userPlus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`,
+  clip: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`,
+  pencil: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`,
+  bed: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/></svg>`,
+  search: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`,
+  male: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="5"/><path d="M19 5l-5.4 5.4"/><path d="M15 5h4v4"/></svg>`,
+  female: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"/><path d="M12 14v7"/><path d="M9 18h6"/></svg>`
+};
+
+let leader = null;
+let pendingMembers = [];
+let lastAllotment = null;
 let scanStream = null;
 let scanTimer = null;
 
@@ -28,7 +41,7 @@ function toast(text, kind = 'info') {
 
 async function webApi(path, { method = 'GET', body } = {}) {
   const base = webApiBase();
-  if (!base) throw new Error('Website server URL is not configured. Tap "Server" at the top.');
+  if (!base) throw new Error('Website server URL is not configured. Tap the Server icon at the top.');
   const res = await fetch(`${base}${path}`, {
     method,
     headers: body ? { 'content-type': 'application/json' } : {},
@@ -80,7 +93,7 @@ async function lookupLeader(query) {
   } else if (res.allotted) {
     toast('This leader is already allotted rooms.', 'info');
   } else {
-    toast(`Leader added: ${res.booking.name}`, 'ok');
+    toast(`Leader ready: ${res.booking.name}`, 'ok');
   }
   render();
 }
@@ -92,13 +105,13 @@ async function addGroupMember(query) {
   const m = res.booking;
   if (!m) throw new Error('Booking not found.');
   if (m.payment_id === leader.booking.payment_id) {
-    throw new Error('This is already the group leader.');
+    throw new Error('This is already the primary group.');
   }
   if (pendingMembers.some((x) => x.payment_id === m.payment_id)) {
     throw new Error(`${m.name} (${m.payment_id}) is already added.`);
   }
   if ((leader.booking.merged_members || []).some((x) => x.payment_id === m.payment_id)) {
-    throw new Error(`${m.name} (${m.payment_id}) is already in this group.`);
+    throw new Error(`${m.name} (${m.payment_id}) is already merged.`);
   }
   if (m.locked) {
     throw new Error(`${m.name} (${m.payment_id}) is already merged into ${m.merged_into?.payment_id}.`);
@@ -107,7 +120,7 @@ async function addGroupMember(query) {
     throw new Error(`${m.name} (${m.payment_id}) is already allotted rooms.`);
   }
   pendingMembers.push(m);
-  toast(`Added ${m.name} to group.`, 'ok');
+  toast(`Added ${m.team || m.name} to group.`, 'ok');
   render();
 }
 
@@ -140,17 +153,17 @@ function renderRoomsResult(data) {
   const members = data.members || [];
   return `
     <div class="panel">
-      <div class="row" style="justify-content:space-between">
+      <div class="panel-head">
         <h2 class="panel-title">Allotment Confirmed</h2>
-        <span class="badge badge-ok">ALLOTTED</span>
+        <span class="badge badge-ok">✓ ALLOTTED</span>
       </div>
-      <p class="hint">
-        <b>${esc(b.team || b.name)}</b> · Leader: ${esc(b.name)} (${esc(b.email || b.payment_id)})
+      <p class="hint" style="margin-bottom:10px">
+        <b>${esc(b.team || b.name)}</b> · ${esc(b.name)} (${esc(b.email || b.payment_id)})
       </p>
-      <div class="stats-grid">
-        <div class="stat"><b>${(b.males || 0) + (b.females || 0)}</b><small>Total</small></div>
-        <div class="stat"><b>${b.males || 0}</b><small>Males</small></div>
-        <div class="stat"><b>${b.females || 0}</b><small>Females</small></div>
+      <div class="stats-grid" style="margin-bottom:12px">
+        <div class="stat"><span class="stat-ico">${ICONS.users}</span><b>${(b.males || 0) + (b.females || 0)}</b><small>Total</small></div>
+        <div class="stat"><span class="stat-ico">${ICONS.male}</span><b>${b.males || 0}</b><small>Males</small></div>
+        <div class="stat"><span class="stat-ico">${ICONS.female}</span><b>${b.females || 0}</b><small>Females</small></div>
       </div>
       <ul class="booking-list">
         ${rooms
@@ -167,7 +180,7 @@ function renderRoomsResult(data) {
       ${
         members.length
           ? `<details style="margin-top:12px">
-              <summary class="hint" style="cursor:pointer">Member-by-member room breakdown (${members.length})</summary>
+              <summary class="hint" style="cursor:pointer">Member-by-member breakdown (${members.length})</summary>
               <ul class="booking-list" style="margin-top:8px">
                 ${members
                   .map(
@@ -184,7 +197,7 @@ function renderRoomsResult(data) {
           : ''
       }
       <button id="nextGroupBtn" class="btn btn-primary" type="button" style="margin-top:14px;width:100%">
-        Next Group / New Allotment
+        ${ICONS.bed} <span>Next Group / New Allotment</span>
       </button>
     </div>
   `;
@@ -205,21 +218,28 @@ function render() {
   if (!leader) {
     root.innerHTML = `
       <div class="hero">
-        <p class="eyebrow">Accommodation Desk</p>
-        <h1>Scan Leader QR<br />or Enter Email</h1>
+        <p class="eyebrow">Techfest 30th Edition · Hospitality</p>
+        <h1>Scan Leader QR or Enter Email</h1>
         <p class="lede">
           Scan the group leader's emailed QR code. If the QR doesn't scan, enter their booking email or Payment ID.
         </p>
       </div>
 
       <div class="panel">
-        <h2 class="panel-title">1. Identify Leader</h2>
-        <form id="leaderForm" class="stack">
-          <button id="scanLeaderBtn" class="btn btn-primary" type="button">Scan Leader QR</button>
-          <label class="label" for="leaderQuery">Or enter Email / Payment ID</label>
+        <div class="panel-head">
+          <h2 class="panel-title">1. Identify Leader</h2>
+        </div>
+        <form id="leaderForm" class="stack" style="margin-top:10px">
+          <button id="scanLeaderBtn" class="btn btn-outline-cyan" type="button" style="width:100%">
+            ${ICONS.qr} <span>Scan Leader QR</span>
+          </button>
+          <p class="hint" style="text-align:center">or enter Email / Payment ID</p>
           <div class="row">
-            <input id="leaderQuery" class="input" placeholder="leader@email.com or pay_..." autocomplete="off" />
-            <button class="btn" type="submit">Add</button>
+            <div class="input-wrap">
+              <span class="input-icon">${ICONS.mail}</span>
+              <input id="leaderQuery" class="input with-icon" placeholder="leader@email.com or pay_..." autocomplete="off" />
+            </div>
+            <button class="btn btn-primary" type="submit">Add</button>
           </div>
           <p id="leaderMsg" class="msg hidden"></p>
         </form>
@@ -252,7 +272,6 @@ function render() {
     return;
   }
 
-  // Leader is selected
   const b = leader.booking;
   const blocked = Boolean(b.locked || leader.allotted);
   const totals = computeTotals();
@@ -260,38 +279,38 @@ function render() {
 
   root.innerHTML = `
     <div class="panel">
-      <div class="row" style="justify-content:space-between">
+      <div class="panel-head">
         <h2 class="panel-title">${esc(b.team || b.name)}</h2>
         ${
           b.locked
             ? '<span class="badge badge-err">LOCKED QR</span>'
             : leader.allotted
               ? '<span class="badge badge-warn">ALREADY ALLOTTED</span>'
-              : '<span class="badge badge-ok">LEADER READY</span>'
+              : '<span class="badge badge-ok">✓ LEADER READY</span>'
         }
       </div>
       <p class="hint">
-        Leader: <b>${esc(b.name)}</b> · ${esc(b.email || 'no email')} · <code>${esc(b.payment_id)}</code>
+        Leader: ${esc(b.name)} &nbsp;|&nbsp; ${esc(b.email || 'no email')} &nbsp;|&nbsp; <code>${esc(b.payment_id)}</code>
       </p>
 
       <div class="stats-grid">
-        <div class="stat"><b>${totals.total}</b><small>Total</small></div>
-        <div class="stat"><b>${totals.males}</b><small>Males</small></div>
-        <div class="stat"><b>${totals.females}</b><small>Females</small></div>
+        <div class="stat"><span class="stat-ico">${ICONS.users}</span><b>${totals.total}</b><small>Total</small></div>
+        <div class="stat"><span class="stat-ico">${ICONS.male}</span><b>${totals.males}</b><small>Males</small></div>
+        <div class="stat"><span class="stat-ico">${ICONS.female}</span><b>${totals.females}</b><small>Females</small></div>
       </div>
 
       ${
         b.locked
           ? `<div class="locked-box">
               <h3>Locked QR</h3>
-              <p>This booking is merged into <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.payment_id)}</code>). Scan the leader instead.</p>
+              <p>Merged into <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.payment_id)}</code>). Scan the primary leader instead.</p>
             </div>`
           : ''
       }
 
       ${
         leader.allotted
-          ? `<div class="msg warn" style="margin-top:10px">Already allotted rooms: ${(leader.rooms || [])
+          ? `<div class="msg warn" style="margin-top:10px">Already allotted: ${(leader.rooms || [])
               .map((r) => `${esc(r.hostel)} ${esc(r.room)} (${r.mine})`)
               .join(', ')}</div>`
           : ''
@@ -302,12 +321,20 @@ function render() {
       !blocked
         ? `
         <div class="panel">
-          <h2 class="panel-title">2. Add Group Members (Optional)</h2>
+          <div class="panel-head">
+            <h2 class="panel-title">${ICONS.userPlus} <span>2. Add Another Group to Merge (Optional)</span></h2>
+          </div>
+          <p class="hint" style="margin-bottom:10px">Scan or enter another group's QR/email to combine their people with this group and allot all rooms together.</p>
           <form id="memberForm" class="stack">
-            <button id="scanMemberBtn" class="btn" type="button">Scan Member QR</button>
-            <label class="label" for="memberQuery">Or add via Email / Payment ID</label>
+            <button id="scanMemberBtn" class="btn btn-outline-cyan" type="button" style="width:100%">
+              ${ICONS.qr} <span>Scan Friend Group QR</span>
+            </button>
+            <p class="hint" style="text-align:center">or add group via Email / Payment ID</p>
             <div class="row">
-              <input id="memberQuery" class="input" placeholder="friend@email.com or pay_..." autocomplete="off" />
+              <div class="input-wrap">
+                <span class="input-icon">${ICONS.mail}</span>
+                <input id="memberQuery" class="input with-icon" placeholder="friend@email.com or pay_..." autocomplete="off" />
+              </div>
               <button class="btn" type="submit">Add</button>
             </div>
             <p id="memberMsg" class="msg hidden"></p>
@@ -316,16 +343,16 @@ function render() {
           <ul class="booking-list" style="margin-top:12px">
             <li class="booking-item">
               <div class="meta">
-                <b>${esc(b.name)} <span class="badge badge-ok">Leader</span></b>
-                <small>${esc(b.email || b.payment_id)} · ${b.own_males}M / ${b.own_females}F</small>
+                <b>${esc(b.team || b.name)} <span class="badge badge-ok">Primary</span></b>
+                <small>${esc(b.email || b.payment_id)} · ${b.own_males + b.own_females} ppl (${b.own_males}M / ${b.own_females}F)</small>
               </div>
             </li>
             ${existingMerged
               .map(
                 (m) => `<li class="booking-item">
                   <div class="meta">
-                    <b>${esc(m.name)} <span class="badge badge-ok">Pre-merged</span></b>
-                    <small>${esc(m.payment_id)} · ${m.males}M / ${m.females}F</small>
+                    <b>${esc(m.team || m.name)} <span class="badge badge-ok">Pre-merged</span></b>
+                    <small>${esc(m.payment_id)} · ${m.males + m.females} ppl (${m.males}M / ${m.females}F)</small>
                   </div>
                 </li>`
               )
@@ -334,8 +361,8 @@ function render() {
               .map(
                 (m, idx) => `<li class="booking-item">
                   <div class="meta">
-                    <b>${esc(m.name)}</b>
-                    <small>${esc(m.email || m.payment_id)} · ${m.own_males}M / ${m.own_females}F</small>
+                    <b>${esc(m.team || m.name)}</b>
+                    <small>${esc(m.email || m.payment_id)} · ${m.own_males + m.own_females} ppl (${m.own_males}M / ${m.own_females}F)</small>
                   </div>
                   <button class="btn btn-danger btn-sm" data-remove-idx="${idx}" type="button">Remove</button>
                 </li>`
@@ -345,11 +372,16 @@ function render() {
         </div>
 
         <div class="panel">
-          <h2 class="panel-title">3. Confirm Allotment</h2>
-          <div class="stack">
-            <input id="allotNote" class="input" placeholder="Optional desk note" />
-            <button id="confirmAllotBtn" class="btn btn-ok" type="button">
-              Confirm &amp; Allot Rooms (${totals.total} ${totals.total === 1 ? 'Person' : 'People'})
+          <div class="panel-head">
+            <h2 class="panel-title">${ICONS.clip} <span>3. Confirm Allotment</span></h2>
+          </div>
+          <div class="stack" style="margin-top:10px">
+            <div class="input-wrap">
+              <span class="input-icon">${ICONS.pencil}</span>
+              <input id="allotNote" class="input with-icon" placeholder="Optional desk note" />
+            </div>
+            <button id="confirmAllotBtn" class="btn btn-ok" type="button" style="width:100%">
+              ${ICONS.bed} <span>Confirm &amp; Allot Rooms (${totals.total} ${totals.total === 1 ? 'Person' : 'People'}) →</span>
             </button>
           </div>
         </div>
@@ -360,7 +392,7 @@ function render() {
 
   if (!blocked) {
     $('#scanMemberBtn').addEventListener('click', () =>
-      openScanner('Scan Group Member QR', async (code) => {
+      openScanner('Scan Friend Group QR', async (code) => {
         try {
           await addGroupMember(code);
         } catch (err) {
@@ -472,6 +504,7 @@ $('#serverForm').addEventListener('submit', (e) => {
 
 let logsCache = [];
 let logsSearchQuery = '';
+let logsHostelFilter = '';
 let roomsCache = [];
 let editingAllotment = null;
 let editingAssignments = [];
@@ -480,8 +513,8 @@ function switchTab(tab) {
   const isAllot = tab === 'allot';
   $('#appView').classList.toggle('hidden', !isAllot);
   $('#logsView').classList.toggle('hidden', isAllot);
-  $('#tabAllotBtn').className = `btn ${isAllot ? 'btn-primary' : 'btn-ghost'}`;
-  $('#tabLogsBtn').className = `btn ${!isAllot ? 'btn-primary' : 'btn-ghost'}`;
+  $('#tabAllotBtn').classList.toggle('active', isAllot);
+  $('#tabLogsBtn').classList.toggle('active', !isAllot);
   if (!isAllot) loadAppLogs();
 }
 
@@ -505,7 +538,14 @@ async function loadAppLogs() {
 function renderLogsView() {
   const box = $('#logsView');
   const q = logsSearchQuery.trim().toLowerCase();
+  const hostels = Array.from(
+    new Set(logsCache.flatMap((a) => (a.rooms || []).map((r) => r.hostel)).filter(Boolean))
+  ).sort();
+
   const list = logsCache.filter((a) => {
+    if (logsHostelFilter && !(a.rooms || []).some((r) => r.hostel === logsHostelFilter)) {
+      return false;
+    }
     if (!q) return true;
     const roomsStr = (a.rooms || []).map((r) => `${r.hostel} ${r.room}`).join(' ');
     const hay = `${a.group_name} ${a.leader_name} ${a.email} ${a.payment_id} ${roomsStr}`.toLowerCase();
@@ -513,47 +553,63 @@ function renderLogsView() {
   });
 
   box.innerHTML = `
-    <div class="panel">
-      <div class="row" style="margin-bottom:12px">
-        <input id="appLogSearch" class="input" placeholder="Search group, email, ID, or room..." value="${esc(logsSearchQuery)}" />
+    <div style="margin-bottom:12px">
+      <h2 class="panel-title">${ICONS.clip} <span>Allotment Logs</span></h2>
+      <p class="hint">Track and manage all room allotments</p>
+    </div>
+
+    <div class="stack" style="margin-bottom:12px">
+      <div class="input-wrap">
+        <span class="input-icon">${ICONS.search}</span>
+        <input id="appLogSearch" class="input with-icon" placeholder="Search by group, leader, email or payment ID..." value="${esc(logsSearchQuery)}" />
+      </div>
+      <div class="row">
+        <select id="appHostelFilter" class="input" style="flex:1">
+          <option value="">All Hostels</option>
+          ${hostels.map((h) => `<option value="${esc(h)}" ${logsHostelFilter === h ? 'selected' : ''}>${esc(h)}</option>`).join('')}
+        </select>
         <button id="refreshLogsBtn" class="btn" type="button">Refresh</button>
       </div>
-      ${
-        !list.length
-          ? `<p class="hint">${logsCache.length ? 'No matching groups.' : 'No rooms allotted yet.'}</p>`
-          : `<ul class="booking-list">
-              ${list
-                .map((a) => {
-                  const roomsHtml = (a.rooms || [])
-                    .map(
-                      (r) =>
-                        `<span class="badge badge-ok" style="margin:2px 4px 2px 0;display:inline-block">${esc(r.hostel)} – ${esc(r.room)} (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}${r.password ? ` · pw: ${esc(r.password)}` : ''})</span>`
-                    )
-                    .join('');
-                  const mergedStr = (a.merged_members || []).length
-                    ? `<small>+ ${a.merged_members.length} merged: ${a.merged_members.map((m) => esc(m.name)).join(', ')}</small>`
-                    : '';
-                  const ts = a.updated_at || a.allotted_at;
-                  const timeStr = ts ? new Date(ts).toLocaleString() : '';
-                  return `<li class="booking-item" style="flex-direction:column;align-items:stretch;gap:8px">
-                    <div class="row" style="justify-content:space-between;align-items:flex-start">
-                      <div class="meta">
-                        <b>${esc(a.group_name)}</b>
-                        <small>${esc(a.leader_name)} · ${esc(a.email || 'no email')}</small>
-                        <small><code>${esc(a.payment_id)}</code> · ${a.total_people} ppl (${a.males}M / ${a.females}F)</small>
-                        ${mergedStr}
-                        ${a.note ? `<small>Note: ${esc(a.note)}</small>` : ''}
-                        ${timeStr ? `<small>${esc(timeStr)}</small>` : ''}
-                      </div>
-                      <button class="btn btn-sm" data-edit-pid="${esc(a.payment_id)}" type="button">Change Rooms</button>
-                    </div>
-                    <div>${roomsHtml}</div>
-                  </li>`;
-                })
-                .join('')}
-            </ul>`
-      }
     </div>
+
+    ${
+      !list.length
+        ? `<div class="panel"><p class="hint">${logsCache.length ? 'No matching groups.' : 'No rooms allotted yet.'}</p></div>`
+        : `<div class="stack">
+            ${list
+              .map((a) => {
+                const roomsHtml = (a.rooms || [])
+                  .map(
+                    (r) =>
+                      `<span class="room-chip">${ICONS.bed} ${esc(r.hostel)} – ${esc(r.room)} (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}${r.password ? ` · ${esc(r.password)}` : ''})</span>`
+                  )
+                  .join('');
+                const mergedStr = (a.merged_members || []).length
+                  ? `<div class="log-sub">+ ${a.merged_members.length} merged: ${a.merged_members.map((m) => esc(m.name)).join(', ')}</div>`
+                  : '';
+                const ts = a.updated_at || a.allotted_at;
+                const timeStr = ts ? new Date(ts).toLocaleString() : '';
+                return `<div class="log-card">
+                  <div class="log-card-top">
+                    <div>
+                      <div class="log-group-name">${esc(a.group_name)}</div>
+                      <div class="log-sub">${esc(a.email || a.leader_name)}</div>
+                      <div class="log-sub"><code>${esc(a.payment_id)}</code> · ${a.total_people} ppl (${a.males}M / ${a.females}F)</div>
+                      ${mergedStr}
+                      ${a.note ? `<div class="log-sub">Note: ${esc(a.note)}</div>` : ''}
+                    </div>
+                    <span class="badge badge-ok">✓ Allotted</span>
+                  </div>
+                  <div class="log-rooms-row">${roomsHtml}</div>
+                  <div class="log-foot">
+                    <span class="log-sub">${esc(timeStr)}</span>
+                    <button class="btn btn-sm" data-edit-pid="${esc(a.payment_id)}" type="button">Change Rooms</button>
+                  </div>
+                </div>`;
+              })
+              .join('')}
+          </div>`
+    }
   `;
 
   $('#appLogSearch').addEventListener('input', (e) => {
@@ -563,6 +619,10 @@ function renderLogsView() {
     const inp = $('#appLogSearch');
     inp.focus();
     inp.setSelectionRange(pos, pos);
+  });
+  $('#appHostelFilter').addEventListener('change', (e) => {
+    logsHostelFilter = e.target.value;
+    renderLogsView();
   });
   $('#refreshLogsBtn').addEventListener('click', loadAppLogs);
   box.querySelectorAll('[data-edit-pid]').forEach((btn) => {
@@ -614,8 +674,8 @@ function renderAppEditState() {
       .map((a, idx) => {
         if (a.type === 'Boys') boys += a.beds;
         else girls += a.beds;
-        return `<div class="row" style="justify-content:space-between;background:#f4f5f7;padding:8px;border-radius:8px">
-          <div style="flex:1"><b>${esc(a.hostel)} – ${esc(a.room)}</b> <small>(${esc(a.type)})</small></div>
+        return `<div class="row" style="justify-content:space-between;background:var(--surface);border:1px solid var(--border-soft);padding:8px;border-radius:8px">
+          <div style="flex:1"><b>${esc(a.hostel)} – ${esc(a.room)}</b> <small class="hint">(${esc(a.type)})</small></div>
           <input type="number" min="1" max="5" value="${a.beds}" data-assign-idx="${idx}" class="input" style="max-width:65px" />
           <button class="btn btn-danger btn-sm" data-assign-del="${idx}" type="button">Remove</button>
         </div>`;
