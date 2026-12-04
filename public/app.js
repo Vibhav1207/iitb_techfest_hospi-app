@@ -39,14 +39,27 @@ function toast(text, kind = 'info') {
   toast.timer = setTimeout(() => el.classList.add('hidden'), 4500);
 }
 
-async function webApi(path, { method = 'GET', body } = {}) {
+async function webApi(path, { method = 'GET', body, timeoutMs = 15000 } = {}) {
   const base = webApiBase();
   if (!base) throw new Error('Website server URL is not configured. Tap the Server icon at the top.');
-  const res = await fetch(`${base}${path}`, {
-    method,
-    headers: body ? { 'content-type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined
-  });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('Server took too long to respond. Please tap again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   let data = null;
   try {
     data = await res.json();
@@ -124,10 +137,16 @@ async function addGroupMember(query) {
   render();
 }
 
+let allotting = false;
 async function confirmAllotment() {
-  if (!leader) return;
+  if (!leader || allotting) return;
+  allotting = true;
   const btn = $('#confirmAllotBtn');
-  if (btn) btn.disabled = true;
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span>Allotting Rooms...</span>`;
+  }
   const note = ($('#allotNote')?.value || '').trim();
   try {
     const res = await webApi('/api/app/allot', {
@@ -143,7 +162,12 @@ async function confirmAllotment() {
     render();
   } catch (err) {
     toast(err.message, 'error');
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  } finally {
+    allotting = false;
   }
 }
 
@@ -302,14 +326,18 @@ function render() {
       ${
         b.locked
           ? `<div class="locked-box">
-              <h3>Locked QR</h3>
-              <p>Merged into <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.payment_id)}</code>). Scan the primary leader instead.</p>
+              <h3>${leader.allotted ? 'Already Booked &amp; Allotted with Leader' : 'Already Merged with Leader'}</h3>
+              <p>This QR is already booked under <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.payment_id)}</code>).${
+                leader.allotted
+                  ? ` Rooms: ${(leader.rooms || []).map((r) => `${esc(r.hostel)} ${esc(r.room)} (${r.mine})`).join(', ')}`
+                  : ' Scan the primary leader instead.'
+              }</p>
             </div>`
           : ''
       }
 
       ${
-        leader.allotted
+        !b.locked && leader.allotted
           ? `<div class="msg warn" style="margin-top:10px">Already allotted: ${(leader.rooms || [])
               .map((r) => `${esc(r.hostel)} ${esc(r.room)} (${r.mine})`)
               .join(', ')}</div>`
