@@ -24,8 +24,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - run: npm ci
       - run: npx cap sync android
 
