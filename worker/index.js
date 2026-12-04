@@ -1,8 +1,8 @@
 /**
- * Hosted (Cloudflare Workers) version of the pass API.
+ * Hosted (Cloudflare Workers) version of the TechFest Group Pass & Desk Allocation API.
  *
- * Same endpoints as server/index.js, with D1 for group state so the Android app can use one fixed
- * public address instead of asking every guest for a server URL.
+ * Same endpoints as server/index.js, backed by D1 so the Android APK and Desk Scanner Web
+ * share one live state.
  */
 import qrcode from 'qrcode-generator';
 
@@ -269,7 +269,6 @@ export async function sheetWriteEnabled(env) {
   }
 }
 
-/** Mark "QR Generated" = Yes, locating the row by payment id (not by CSV position). */
 async function markQrGenerated(env, paymentId) {
   const token = await googleToken(env);
   if (!token) throw new Error('no service account configured');
@@ -326,11 +325,13 @@ let schemaReady = null;
 function ensureSchema(env) {
   if (!schemaReady) {
     schemaReady = env.DB.batch([
-      env.DB.prepare('CREATE TABLE IF NOT EXISTS groups (code TEXT PRIMARY KEY, created_at TEXT NOT NULL)'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS qr_marks (payment_id TEXT PRIMARY KEY, at TEXT NOT NULL)'),
       env.DB.prepare(
-        'CREATE TABLE IF NOT EXISTS group_members (code TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL, guest INTEGER NOT NULL DEFAULT 0, joined_at TEXT NOT NULL, PRIMARY KEY (code, email))'
+        'CREATE TABLE IF NOT EXISTS group_merges (friend_payment_id TEXT PRIMARY KEY, leader_payment_id TEXT NOT NULL, joined_at TEXT NOT NULL)'
       ),
-      env.DB.prepare('CREATE TABLE IF NOT EXISTS qr_marks (payment_id TEXT PRIMARY KEY, at TEXT NOT NULL)')
+      env.DB.prepare(
+        'CREATE TABLE IF NOT EXISTS allotments (leader_payment_id TEXT PRIMARY KEY, at TEXT NOT NULL, total_people INTEGER NOT NULL, total_males INTEGER NOT NULL, total_females INTEGER NOT NULL, bookings_json TEXT NOT NULL, desk_note TEXT)'
+      )
     ]).catch((err) => {
       schemaReady = null;
       throw err;
@@ -346,33 +347,86 @@ async function isMarked(env, paymentId) {
   return Boolean(row);
 }
 
-async function membersOf(env, code) {
-  const { results } = await env.DB.prepare(
-    'SELECT name, email, guest, joined_at FROM group_members WHERE code = ? ORDER BY joined_at'
+async function getMergeFor(env, friendPaymentId) {
+  return env.DB.prepare(
+    'SELECT friend_payment_id, leader_payment_id, joined_at FROM group_merges WHERE lower(friend_payment_id) = lower(?) LIMIT 1'
   )
-    .bind(code)
-    .all();
-  return (results || []).map((m) => ({
-    name: m.name,
-    email: m.email,
-    guest: Boolean(m.guest),
-    joinedAt: m.joined_at
-  }));
+    .bind(friendPaymentId)
+    .first();
 }
 
-async function groupView(env, row) {
-  const members = await membersOf(env, row.paymentId);
-  const qrGenerated = row.qrGenerated || (await isMarked(env, row.paymentId));
+async function getAllotment(env, leaderPaymentId) {
+  const row = await env.DB.prepare(
+    'SELECT leader_payment_id, at, total_people, total_males, total_females, bookings_json, desk_note FROM allotments WHERE lower(leader_payment_id) = lower(?) LIMIT 1'
+  )
+    .bind(leaderPaymentId)
+    .first();
+  if (!row) return null;
   return {
-    code: row.paymentId,
-    team: row.team || '',
-    leader: row.name,
-    leaderEmail: row.email,
-    capacity: row.partySize,
-    seatsLeft: Math.max(0, row.partySize - 1 - members.length),
-    members,
-    qrGenerated,
-    qr: qrGenerated ? qrDataUrl(row.paymentId) : null
+    at: row.at,
+    totalPeople: row.total_people,
+    totalMales: row.total_males,
+    totalFemales: row.total_females,
+    bookings: JSON.parse(row.bookings_json || '[]'),
+    ...(row.desk_note ? { deskNote: row.desk_note } : {})
+  };
+}
+
+async function buildGroupSummary(env, leaderRow, rows) {
+  const byId = new Map(rows.map((r) => [r.paymentId.toLowerCase(), r]));
+  const { results } = await env.DB.prepare(
+    'SELECT friend_payment_id, joined_at FROM group_merges WHERE lower(leader_payment_id) = lower(?) ORDER BY joined_at'
+  )
+    .bind(leaderRow.paymentId)
+    .all();
+
+  const bookings = [
+    {
+      paymentId: leaderRow.paymentId,
+      name: leaderRow.name,
+      email: leaderRow.email,
+      team: leaderRow.team || '',
+      ticket: leaderRow.ticket || '',
+      partySize: leaderRow.partySize,
+      males: leaderRow.males,
+      females: leaderRow.females,
+      isLeader: true,
+      joinedAt: null
+    }
+  ];
+
+  for (const item of results || []) {
+    const fRow = byId.get(String(item.friend_payment_id || '').toLowerCase());
+    if (!fRow) continue;
+    bookings.push({
+      paymentId: fRow.paymentId,
+      name: fRow.name,
+      email: fRow.email,
+      team: fRow.team || '',
+      ticket: fRow.ticket || '',
+      partySize: fRow.partySize,
+      males: fRow.males,
+      females: fRow.females,
+      isLeader: false,
+      joinedAt: item.joined_at || null
+    });
+  }
+
+  const totalPeople = bookings.reduce((sum, b) => sum + b.partySize, 0);
+  const totalMales = bookings.reduce((sum, b) => sum + b.males, 0);
+  const totalFemales = bookings.reduce((sum, b) => sum + b.females, 0);
+  const allotment = await getAllotment(env, leaderRow.paymentId);
+
+  return {
+    leaderPaymentId: leaderRow.paymentId,
+    leaderName: leaderRow.name,
+    leaderTeam: leaderRow.team || '',
+    totalPeople,
+    totalMales,
+    totalFemales,
+    bookingCount: bookings.length,
+    bookings,
+    allotment
   };
 }
 
@@ -413,7 +467,7 @@ async function api(request, env, url) {
     const rows = await getRows(env);
     const row = rows.find((r) => r.email === email);
     if (!row) return json(request, { error: 'That email is not on the TechFest guest list.' }, 404);
-    return json(request, { token: await signToken(email, env), name: row.name });
+    return json(request, { token: await signToken(email, env), name: row.name, paymentId: row.paymentId });
   }
 
   if (path === '/api/me' && method === 'GET') {
@@ -423,23 +477,27 @@ async function api(request, env, url) {
     if (!row) return json(request, { error: 'This email is no longer on the guest list.' }, 404);
 
     const qrGenerated = row.qrGenerated || (await isMarked(env, row.paymentId));
-    const leaderGroup = await groupView(env, row);
+    const mergeMeta = await getMergeFor(env, row.paymentId);
+    const locked = Boolean(mergeMeta);
 
-    const joinedRow = await env.DB.prepare(
-      'SELECT code FROM group_members WHERE email = ? LIMIT 1'
-    )
-      .bind(row.email)
-      .first();
-
-    let membership = null;
-    if (joinedRow?.code) {
-      const leaderRow = rows.find((r) => r.paymentId === joinedRow.code);
+    let activeLeaderRow = row;
+    let lockedTo = null;
+    if (mergeMeta) {
+      const leaderRow = rows.find(
+        (r) => r.paymentId.toLowerCase() === String(mergeMeta.leader_payment_id || '').toLowerCase()
+      );
       if (leaderRow) {
-        const view = await groupView(env, leaderRow);
-        const mine = view.members.find((m) => m.email === row.email);
-        membership = { ...view, joinedAt: mine?.joinedAt || null };
+        activeLeaderRow = leaderRow;
+        lockedTo = {
+          leaderPaymentId: leaderRow.paymentId,
+          leaderName: leaderRow.name,
+          leaderTeam: leaderRow.team || '',
+          joinedAt: mergeMeta.joined_at || null
+        };
       }
     }
+
+    const group = await buildGroupSummary(env, activeLeaderRow, rows);
 
     return json(request, {
       user: {
@@ -459,13 +517,12 @@ async function api(request, env, url) {
       pass: {
         generated: qrGenerated,
         payload: row.paymentId,
-        svg: membership ? null : qrGenerated ? qrDataUrl(row.paymentId) : null,
+        svg: locked ? null : qrGenerated ? qrDataUrl(row.paymentId) : null,
         source: row.qrGenerated ? 'sheet' : qrGenerated ? 'local' : null,
-        locked: Boolean(membership),
-        lockedTo: membership ? { code: membership.code, leader: membership.leader } : null
+        locked,
+        lockedTo
       },
-      leaderGroup,
-      membership,
+      group,
       sheetWriteEnabled: await sheetWriteEnabled(env)
     });
   }
@@ -476,39 +533,42 @@ async function api(request, env, url) {
     const row = rows.find((r) => r.email === payload.email);
     if (!row) return json(request, { error: 'This email is no longer on the guest list.' }, 404);
 
-    const joined = await env.DB.prepare('SELECT code FROM group_members WHERE email = ? LIMIT 1')
-      .bind(row.email)
-      .first();
-    if (joined?.code) {
-      const leaderRow = rows.find((r) => r.paymentId === joined.code);
+    const mergeMeta = await getMergeFor(env, row.paymentId);
+    if (mergeMeta) {
+      const leaderRow = rows.find(
+        (r) => r.paymentId.toLowerCase() === String(mergeMeta.leader_payment_id || '').toLowerCase()
+      );
       return json(
         request,
         {
-          error: `Your own QR is locked — you are entering with ${
-            leaderRow?.name || 'your group leader'
-          }'s group QR.`
+          error: `Your QR is locked — you joined ${leaderRow?.name || 'your group leader'}'s group (${mergeMeta.leader_payment_id}).`
         },
         409
       );
     }
 
-    let warning = null;
-    let synced = row.qrGenerated;
-    if (!row.qrGenerated) {
-      await env.DB.prepare('INSERT OR REPLACE INTO qr_marks (payment_id, at) VALUES (?, ?)')
+    const alreadyMarked = row.qrGenerated;
+    if (!alreadyMarked) {
+      await env.DB.prepare('INSERT INTO qr_marks (payment_id, at) VALUES (?, ?) ON CONFLICT(payment_id) DO NOTHING')
         .bind(row.paymentId, new Date().toISOString())
         .run();
+    }
+
+    let synced = alreadyMarked;
+    let warning = null;
+    if (!alreadyMarked) {
       if (await sheetWriteEnabled(env)) {
         try {
           await markQrGenerated(env, row.paymentId);
           synced = true;
         } catch (err) {
-          warning = `Saved on this server, but the Google Sheet could not be updated: ${err.message}`;
+          warning = `Saved on the server, but the Google Sheet could not be updated: ${err.message}`;
         }
       } else {
         warning =
-          'Saved on this server only. Add the Google service account to write "QR Generated = Yes" into the sheet.';
+          'Saved on this server only. Add Google service account credentials to write "QR Generated = Yes" into the sheet.';
       }
+      rowsCache.at = 0;
     }
 
     return json(request, {
@@ -520,103 +580,225 @@ async function api(request, env, url) {
     });
   }
 
-  if (path === '/api/group' && method === 'GET') {
-    const code = normalizeCode(url.searchParams.get('code'));
-    if (!code) return json(request, { error: 'Missing group code.' }, 400);
-    const rows = await getRows(env);
-    const row = rows.find((r) => r.paymentId === code);
-    if (!row) return json(request, { error: 'No booking matches that group code.' }, 404);
-    return json(request, { group: await groupView(env, row) });
-  }
-
-  if (path === '/api/group/join' && method === 'POST') {
+  if (path === '/api/group/merge' && method === 'POST') {
+    if (!payload) return json(request, { error: 'Session expired. Please sign in again.' }, 401);
     const body = await request.json().catch(() => ({}));
     const code = normalizeCode(body.code);
-    if (!code) return json(request, { error: "Enter the group code from the leader's QR." }, 400);
+    if (!code) return json(request, { error: 'Scan or enter your friend\'s QR / Payment ID.' }, 400);
 
     const rows = await getRows(env);
-    const leaderRow = rows.find((r) => r.paymentId === code);
-    if (!leaderRow) return json(request, { error: 'No booking matches that group code.' }, 404);
+    const leaderRow = rows.find((r) => r.email === payload.email);
+    if (!leaderRow) return json(request, { error: 'Your email is no longer on the guest list.' }, 404);
 
-    const qrOn = leaderRow.qrGenerated || (await isMarked(env, code));
-    if (!qrOn) {
-      return json(
-        request,
-        { error: 'The leader has not generated the group QR yet. Ask them to generate it first.' },
-        400
-      );
+    const friendRow = rows.find((r) => r.paymentId.toLowerCase() === code);
+    if (!friendRow) return json(request, { error: 'No booking found for that QR / Payment ID.' }, 404);
+
+    if (friendRow.paymentId === leaderRow.paymentId) {
+      return json(request, { error: 'You cannot scan your own QR code.' }, 400);
     }
 
-    let email;
-    let name;
-    let isGuest;
-    if (payload) {
-      const selfRow = rows.find((r) => r.email === payload.email);
-      if (!selfRow) return json(request, { error: 'This email is no longer on the guest list.' }, 404);
-      email = selfRow.email;
-      name = selfRow.name;
-      isGuest = false;
-    } else {
-      email = String(body.email || '').replace(/\s+/g, '').toLowerCase();
-      name = String(body.name || '').replace(/\s+/g, ' ').trim();
-      isGuest = true;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return json(request, { error: 'Enter a valid email so the group can see who joined.' }, 400);
-      }
-      if (!name) return json(request, { error: 'Enter your name so the leader knows who joined.' }, 400);
-    }
-
-    if (email === leaderRow.email) {
-      return json(
-        request,
-        { error: 'That is your own group code — share it with your friends instead.' },
-        400
-      );
-    }
-
-    const existing = await env.DB.prepare('SELECT code FROM group_members WHERE email = ? LIMIT 1')
-      .bind(email)
-      .first();
-    if (existing?.code === code) return json(request, { error: 'You are already in this group.' }, 409);
-    if (existing?.code) {
-      const otherLeader = rows.find((r) => r.paymentId === existing.code);
+    const leaderMerge = await getMergeFor(env, leaderRow.paymentId);
+    if (leaderMerge) {
       return json(
         request,
         {
-          error: `You already joined ${otherLeader?.name || 'another'}'s group. One group per guest.`
+          error: `Your QR is locked (joined ${leaderMerge.leader_payment_id}). Only the group leader can scan and add friends.`
         },
         409
       );
     }
 
-    const members = await membersOf(env, code);
-    if (leaderRow.partySize - 1 - members.length <= 0) {
+    if (await getAllotment(env, leaderRow.paymentId)) {
+      return json(request, { error: 'Your group has already been allotted at the desk.' }, 409);
+    }
+
+    const friendMerge = await getMergeFor(env, friendRow.paymentId);
+    if (friendMerge) {
+      if (friendMerge.leader_payment_id.toLowerCase() === leaderRow.paymentId.toLowerCase()) {
+        return json(request, { error: `${friendRow.name} is already in your group.` }, 409);
+      }
       return json(
         request,
-        { error: `This group is full — ${leaderRow.partySize} people are on this booking.` },
+        {
+          error: `${friendRow.name}'s QR is already locked in another group (${friendMerge.leader_payment_id}).`
+        },
         409
       );
     }
 
-    await env.DB.prepare(
-      'INSERT INTO groups (code, created_at) VALUES (?, ?) ON CONFLICT(code) DO NOTHING'
+    const friendLeads = await env.DB.prepare(
+      'SELECT 1 AS ok FROM group_merges WHERE lower(leader_payment_id) = lower(?) LIMIT 1'
     )
-      .bind(code, new Date().toISOString())
-      .run();
+      .bind(friendRow.paymentId)
+      .first();
+    if (friendLeads) {
+      return json(
+        request,
+        {
+          error: `${friendRow.name} already leads a merged group. Have them scan your QR or remove their members first.`
+        },
+        409
+      );
+    }
+
+    if (await getAllotment(env, friendRow.paymentId)) {
+      return json(request, { error: `${friendRow.name}'s booking is already allotted at the desk.` }, 409);
+    }
+
     await env.DB.prepare(
-      'INSERT INTO group_members (code, email, name, guest, joined_at) VALUES (?, ?, ?, ?, ?)'
+      'INSERT INTO group_merges (friend_payment_id, leader_payment_id, joined_at) VALUES (?, ?, ?)'
     )
-      .bind(code, email, name, isGuest ? 1 : 0, new Date().toISOString())
+      .bind(friendRow.paymentId, leaderRow.paymentId, new Date().toISOString())
       .run();
 
-    const ownRow = rows.find((r) => r.email === email);
-    const ownPassLocked = Boolean(ownRow && (ownRow.qrGenerated || (await isMarked(env, ownRow.paymentId))));
+    const group = await buildGroupSummary(env, leaderRow, rows);
+    return json(request, {
+      ok: true,
+      added: {
+        paymentId: friendRow.paymentId,
+        name: friendRow.name,
+        partySize: friendRow.partySize
+      },
+      group
+    });
+  }
+
+  if (path === '/api/group/unmerge' && method === 'POST') {
+    if (!payload) return json(request, { error: 'Session expired. Please sign in again.' }, 401);
+    const body = await request.json().catch(() => ({}));
+    const rows = await getRows(env);
+    const row = rows.find((r) => r.email === payload.email);
+    if (!row) return json(request, { error: 'This email is no longer on the guest list.' }, 404);
+
+    const targetId = normalizeCode(body.paymentId || row.paymentId);
+    const selfMerge = await getMergeFor(env, row.paymentId);
+
+    if (targetId === row.paymentId.toLowerCase() && selfMerge) {
+      if (await getAllotment(env, selfMerge.leader_payment_id)) {
+        return json(request, { error: 'Cannot leave — the group is already allotted at the desk.' }, 409);
+      }
+      await env.DB.prepare('DELETE FROM group_merges WHERE lower(friend_payment_id) = lower(?)')
+        .bind(row.paymentId)
+        .run();
+      return json(request, { ok: true, group: await buildGroupSummary(env, row, rows) });
+    }
+
+    const friendRow = rows.find((r) => r.paymentId.toLowerCase() === targetId);
+    if (!friendRow) return json(request, { error: 'Booking not found.' }, 404);
+
+    const friendMerge = await getMergeFor(env, friendRow.paymentId);
+    if (!friendMerge || friendMerge.leader_payment_id.toLowerCase() !== row.paymentId.toLowerCase()) {
+      return json(request, { error: 'That booking is not merged into your group.' }, 404);
+    }
+    if (await getAllotment(env, row.paymentId)) {
+      return json(request, { error: 'Cannot unmerge — your group is already allotted at the desk.' }, 409);
+    }
+
+    await env.DB.prepare('DELETE FROM group_merges WHERE lower(friend_payment_id) = lower(?)')
+      .bind(friendRow.paymentId)
+      .run();
+    return json(request, { ok: true, group: await buildGroupSummary(env, row, rows) });
+  }
+
+  if (path === '/api/desk/scan' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const code = normalizeCode(body.code);
+    if (!code) return json(request, { accepted: false, status: 'INVALID', error: 'No QR code provided.' }, 400);
+
+    const rows = await getRows(env);
+    const row = rows.find((r) => r.paymentId.toLowerCase() === code);
+    if (!row) {
+      return json(
+        request,
+        { accepted: false, status: 'NOT_FOUND', error: 'No booking in the sheet matches this QR code.' },
+        404
+      );
+    }
+
+    const mergeMeta = await getMergeFor(env, row.paymentId);
+    if (mergeMeta) {
+      const leaderRow = rows.find(
+        (r) => r.paymentId.toLowerCase() === String(mergeMeta.leader_payment_id || '').toLowerCase()
+      );
+      return json(
+        request,
+        {
+          accepted: false,
+          status: 'LOCKED',
+          error: `QR is LOCKED — ${row.name} (${row.paymentId}) joined ${leaderRow?.name || 'another'}'s group (${mergeMeta.leader_payment_id}). Scan the leader's QR instead.`,
+          paymentId: row.paymentId,
+          name: row.name,
+          partySize: row.partySize,
+          lockedTo: {
+            leaderPaymentId: mergeMeta.leader_payment_id,
+            leaderName: leaderRow?.name || '',
+            leaderTeam: leaderRow?.team || ''
+          }
+        },
+        409
+      );
+    }
+
+    const group = await buildGroupSummary(env, row, rows);
+    if (group.allotment) {
+      return json(request, {
+        accepted: false,
+        status: 'ALREADY_ALLOTTED',
+        error: `Already allotted for ${group.allotment.totalPeople} people at ${group.allotment.at}.`,
+        group
+      });
+    }
+
+    return json(request, { accepted: true, status: 'VALID', group });
+  }
+
+  if (path === '/api/desk/allot' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const code = normalizeCode(body.code);
+    const deskNote = String(body.deskNote || '').trim().slice(0, 140);
+    if (!code) return json(request, { error: 'No QR code provided.' }, 400);
+
+    const rows = await getRows(env);
+    const row = rows.find((r) => r.paymentId.toLowerCase() === code);
+    if (!row) return json(request, { error: 'No booking matches this QR code.' }, 404);
+
+    const mergeMeta = await getMergeFor(env, row.paymentId);
+    if (mergeMeta) {
+      return json(request, { error: `Cannot allot: this QR is locked to ${mergeMeta.leader_payment_id}.` }, 409);
+    }
+
+    if (await getAllotment(env, row.paymentId)) {
+      return json(request, { error: 'This group has already been allotted.' }, 409);
+    }
+
+    const summary = await buildGroupSummary(env, row, rows);
+    const allotment = {
+      at: new Date().toISOString(),
+      totalPeople: summary.totalPeople,
+      totalMales: summary.totalMales,
+      totalFemales: summary.totalFemales,
+      bookings: summary.bookings.map((b) => b.paymentId),
+      ...(deskNote ? { deskNote } : {})
+    };
+
+    await env.DB.prepare(
+      'INSERT INTO allotments (leader_payment_id, at, total_people, total_males, total_females, bookings_json, desk_note) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(
+        row.paymentId,
+        allotment.at,
+        allotment.totalPeople,
+        allotment.totalMales,
+        allotment.totalFemales,
+        JSON.stringify(allotment.bookings),
+        deskNote || null
+      )
+      .run();
 
     return json(request, {
-      joined: true,
-      group: await groupView(env, leaderRow),
-      member: { name, email },
-      ownPassLocked
+      ok: true,
+      allotment,
+      group: await buildGroupSummary(env, row, rows)
     });
   }
 

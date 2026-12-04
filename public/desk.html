@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TechFest · Desk Allocation Scanner</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">TF</span>
+        <span>TechFest <b>Desk Scanner</b></span>
+      </div>
+      <div class="topbar-actions">
+        <a href="/" class="btn btn-ghost">Guest Pass</a>
+      </div>
+    </header>
+
+    <main class="shell">
+      <div class="hero">
+        <p class="eyebrow">Hospitality Desk</p>
+        <h1>Scan QR for Allotment</h1>
+        <p class="lede">
+          Active leader QRs allot the entire merged group. Locked friend QRs are automatically rejected.
+        </p>
+      </div>
+
+      <div class="panel">
+        <form id="deskScanForm" class="stack">
+          <label class="label" for="deskCodeInput">Payment ID / QR Payload</label>
+          <div class="row">
+            <input id="deskCodeInput" class="input" placeholder="pay_..." autocomplete="off" />
+            <button id="deskCamBtn" class="btn" type="button">Scan QR</button>
+          </div>
+          <button class="btn btn-primary" type="submit">Check QR</button>
+        </form>
+      </div>
+
+      <div id="deskResult"></div>
+    </main>
+
+    <div id="scanner" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>Scan Guest QR</h3>
+          <button class="btn btn-ghost" id="closeScanner" type="button">Close</button>
+        </div>
+        <div class="video-wrap">
+          <video id="scannerVideo" playsinline muted></video>
+          <div class="scan-frame" aria-hidden="true"></div>
+        </div>
+        <p id="scannerMsg" class="hint">Hold the guest's QR inside the frame.</p>
+      </div>
+    </div>
+
+    <script src="/config.js"></script>
+    <script src="/desk.js"></script>
+  </body>
+</html>

@@ -10,13 +10,25 @@ function ensureDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
+/**
+ * State shape:
+ * {
+ *   qr: { [paymentId]: { at: ISOString, email: string } },
+ *   merges: { [friendPaymentId]: { leaderPaymentId: string, joinedAt: ISOString } },
+ *   allotments: { [leaderPaymentId]: { at: ISOString, totalPeople: number, bookings: string[], deskNote?: string } }
+ * }
+ */
 export function readStore() {
   ensureDir();
   try {
     const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-    return { qr: parsed.qr || {}, groups: parsed.groups || {} };
+    return {
+      qr: parsed.qr || {},
+      merges: parsed.merges || {},
+      allotments: parsed.allotments || {}
+    };
   } catch {
-    return { qr: {}, groups: {} };
+    return { qr: {}, merges: {}, allotments: {} };
   }
 }
 
@@ -28,7 +40,7 @@ export function writeStore(next) {
   return next;
 }
 
-/** Mutate the store and persist it. The mutator receives a fresh copy. */
+/** Mutate the store and persist it. */
 export function updateStore(mutator) {
   const state = readStore();
   const out = mutator(state) || state;

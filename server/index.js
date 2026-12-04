@@ -12,7 +12,6 @@ const SESSION_SECRET = sessionSecret();
 const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
 
 app.disable('x-powered-by');
-// The Android app bundles its UI locally (origin https://localhost), so the API is cross-origin.
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
   res.setHeader('Vary', 'Origin');
@@ -88,20 +87,60 @@ function normalizeCode(raw) {
   return trailing.toLowerCase();
 }
 
-async function groupView(row, store) {
-  const group = store.groups[row.paymentId] || { members: [] };
-  const capacity = row.partySize;
-  const qrGenerated = row.qrGenerated || Boolean(store.qr[row.paymentId]);
+function buildGroupSummary(leaderRow, rows, store) {
+  const byId = new Map(rows.map((r) => [r.paymentId.toLowerCase(), r]));
+  const leaderId = leaderRow.paymentId.toLowerCase();
+
+  const mergedEntries = Object.entries(store.merges || {})
+    .filter(([, meta]) => String(meta.leaderPaymentId || '').toLowerCase() === leaderId)
+    .sort((a, b) => String(a[1].joinedAt || '').localeCompare(String(b[1].joinedAt || '')));
+
+  const bookings = [
+    {
+      paymentId: leaderRow.paymentId,
+      name: leaderRow.name,
+      email: leaderRow.email,
+      team: leaderRow.team || '',
+      ticket: leaderRow.ticket || '',
+      partySize: leaderRow.partySize,
+      males: leaderRow.males,
+      females: leaderRow.females,
+      isLeader: true,
+      joinedAt: null
+    }
+  ];
+
+  for (const [friendId, meta] of mergedEntries) {
+    const fRow = byId.get(friendId.toLowerCase());
+    if (!fRow) continue;
+    bookings.push({
+      paymentId: fRow.paymentId,
+      name: fRow.name,
+      email: fRow.email,
+      team: fRow.team || '',
+      ticket: fRow.ticket || '',
+      partySize: fRow.partySize,
+      males: fRow.males,
+      females: fRow.females,
+      isLeader: false,
+      joinedAt: meta.joinedAt || null
+    });
+  }
+
+  const totalPeople = bookings.reduce((sum, b) => sum + b.partySize, 0);
+  const totalMales = bookings.reduce((sum, b) => sum + b.males, 0);
+  const totalFemales = bookings.reduce((sum, b) => sum + b.females, 0);
+
   return {
-    code: row.paymentId,
-    team: row.team || '',
-    leader: row.name,
-    leaderEmail: row.email,
-    capacity,
-    seatsLeft: Math.max(0, capacity - 1 - group.members.length),
-    members: group.members,
-    qrGenerated,
-    qr: qrGenerated ? await qrDataUrl(row.paymentId) : null
+    leaderPaymentId: leaderRow.paymentId,
+    leaderName: leaderRow.name,
+    leaderTeam: leaderRow.team || '',
+    totalPeople,
+    totalMales,
+    totalFemales,
+    bookingCount: bookings.length,
+    bookings,
+    allotment: store.allotments?.[leaderRow.paymentId] || null
   };
 }
 
@@ -129,7 +168,7 @@ app.post('/api/login', async (req, res, next) => {
     if (!row) {
       return res.status(404).json({ error: 'That email is not on the TechFest guest list.' });
     }
-    return res.json({ token: signToken(email), name: row.name });
+    return res.json({ token: signToken(email), name: row.name, paymentId: row.paymentId });
   } catch (err) {
     return next(err);
   }
@@ -143,21 +182,27 @@ app.get('/api/me', auth, async (req, res, next) => {
 
     const store = readStore();
     const qrGenerated = row.qrGenerated || Boolean(store.qr[row.paymentId]);
-    const leaderGroup = await groupView(row, store);
+    const mergeMeta = store.merges?.[row.paymentId] || null;
+    const locked = Boolean(mergeMeta);
 
-    const membershipEntry = Object.entries(store.groups).find(([, group]) =>
-      group.members.some((m) => m.email === req.email)
-    );
-    let membership = null;
-    if (membershipEntry) {
-      const [code] = membershipEntry;
-      const leaderRow = rows.find((r) => r.paymentId === code);
+    let activeLeaderRow = row;
+    let lockedTo = null;
+    if (mergeMeta) {
+      const leaderRow = rows.find(
+        (r) => r.paymentId.toLowerCase() === String(mergeMeta.leaderPaymentId || '').toLowerCase()
+      );
       if (leaderRow) {
-        const view = await groupView(leaderRow, store);
-        const mine = view.members.find((m) => m.email === req.email);
-        membership = { ...view, joinedAt: mine?.joinedAt || null };
+        activeLeaderRow = leaderRow;
+        lockedTo = {
+          leaderPaymentId: leaderRow.paymentId,
+          leaderName: leaderRow.name,
+          leaderTeam: leaderRow.team || '',
+          joinedAt: mergeMeta.joinedAt || null
+        };
       }
     }
+
+    const group = buildGroupSummary(activeLeaderRow, rows, store);
 
     return res.json({
       user: {
@@ -177,14 +222,12 @@ app.get('/api/me', auth, async (req, res, next) => {
       pass: {
         generated: qrGenerated,
         payload: row.paymentId,
-        // A member of someone else's group enters on that group's QR only.
-        svg: membership ? null : qrGenerated ? await qrDataUrl(row.paymentId) : null,
+        svg: locked ? null : qrGenerated ? await qrDataUrl(row.paymentId) : null,
         source: row.qrGenerated ? 'sheet' : qrGenerated ? 'local' : null,
-        locked: Boolean(membership),
-        lockedTo: membership ? { code: membership.code, leader: membership.leader } : null
+        locked,
+        lockedTo
       },
-      leaderGroup,
-      membership,
+      group,
       sheetWriteEnabled: sheetWriteEnabled()
     });
   } catch (err) {
@@ -199,20 +242,18 @@ app.post('/api/pass/generate', auth, async (req, res, next) => {
     if (!row) return res.status(404).json({ error: 'This email is no longer on the guest list.' });
 
     const store = readStore();
-    const joined = Object.entries(store.groups).find(([, group]) =>
-      group.members.some((m) => m.email === req.email)
-    );
-    if (joined) {
-      const leaderRow = rows.find((r) => r.paymentId === joined[0]);
+    const mergeMeta = store.merges?.[row.paymentId];
+    if (mergeMeta) {
+      const leaderRow = rows.find(
+        (r) => r.paymentId.toLowerCase() === String(mergeMeta.leaderPaymentId || '').toLowerCase()
+      );
       return res.status(409).json({
-        error: `Your own QR is locked — you are entering with ${
-          leaderRow?.name || 'your group leader'
-        }'s group QR.`
+        error: `Your QR is locked — you joined ${leaderRow?.name || 'your group leader'}'s group (${mergeMeta.leaderPaymentId}).`
       });
     }
 
     const alreadyMarked = row.qrGenerated;
-    if (!alreadyMarked) {
+    if (!alreadyMarked && !store.qr[row.paymentId]) {
       updateStore((state) => {
         state.qr[row.paymentId] = { at: new Date().toISOString(), email: row.email };
         return state;
@@ -248,123 +289,250 @@ app.post('/api/pass/generate', auth, async (req, res, next) => {
   }
 });
 
-app.get('/api/group', async (req, res, next) => {
+app.post('/api/group/merge', auth, async (req, res, next) => {
   try {
-    const code = normalizeCode(req.query.code);
-    if (!code) return res.status(400).json({ error: 'Missing group code.' });
-    const row = await findRow((r) => r.paymentId === code);
-    if (!row) return res.status(404).json({ error: 'No booking matches that group code.' });
-    return res.json({ group: await groupView(row, readStore()) });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-app.post('/api/group/join', async (req, res, next) => {
-  try {
-    const payload = readToken(bearer(req));
     const code = normalizeCode(req.body?.code);
-    if (!code) return res.status(400).json({ error: "Enter the group code from the leader's QR." });
+    if (!code) return res.status(400).json({ error: 'Scan or enter your friend\'s QR / Payment ID.' });
 
     const rows = await getRows();
-    const leaderRow = rows.find((r) => r.paymentId === code);
-    if (!leaderRow) return res.status(404).json({ error: 'No booking matches that group code.' });
+    const leaderRow = rows.find((r) => r.email === req.email);
+    if (!leaderRow) return res.status(404).json({ error: 'Your email is no longer on the guest list.' });
+
+    const friendRow = rows.find((r) => r.paymentId.toLowerCase() === code);
+    if (!friendRow) return res.status(404).json({ error: 'No booking found for that QR / Payment ID.' });
+
+    if (friendRow.paymentId === leaderRow.paymentId) {
+      return res.status(400).json({ error: 'You cannot scan your own QR code.' });
+    }
 
     const store = readStore();
-    const qrOn = leaderRow.qrGenerated || Boolean(store.qr[code]);
-    if (!qrOn) {
-      return res
-        .status(400)
-        .json({ error: 'The leader has not generated the group QR yet. Ask them to generate it first.' });
-    }
 
-    let email;
-    let name;
-    let isGuest;
-    if (payload) {
-      const selfRow = rows.find((r) => r.email === payload.email);
-      if (!selfRow) return res.status(404).json({ error: 'This email is no longer on the guest list.' });
-      email = selfRow.email;
-      name = selfRow.name;
-      isGuest = false;
-    } else {
-      email = String(req.body?.email || '').replace(/\s+/g, '').toLowerCase();
-      name = String(req.body?.name || '').replace(/\s+/g, ' ').trim();
-      isGuest = true;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return res.status(400).json({ error: 'Enter a valid email so the group can see who joined.' });
-      }
-      if (!name) return res.status(400).json({ error: 'Enter your name so the leader knows who joined.' });
-    }
-
-    if (email === leaderRow.email) {
-      return res.status(400).json({ error: 'That is your own group code — share it with your friends instead.' });
-    }
-
-    const group = store.groups[code] || { createdAt: new Date().toISOString(), members: [] };
-    if (group.members.some((m) => m.email === email)) {
-      return res.status(409).json({ error: 'You are already in this group.' });
-    }
-
-    // One group per guest: their own pass is locked to the group they first joined.
-    const otherGroup = Object.entries(store.groups).find(
-      ([groupCode, entry]) => groupCode !== code && entry.members.some((m) => m.email === email)
-    );
-    if (otherGroup) {
-      const otherLeader = rows.find((r) => r.paymentId === otherGroup[0]);
+    if (store.merges?.[leaderRow.paymentId]) {
+      const topLeaderId = store.merges[leaderRow.paymentId].leaderPaymentId;
       return res.status(409).json({
-        error: `You already joined ${otherLeader?.name || 'another'}'s group. One group per guest.`
+        error: `Your QR is locked (joined ${topLeaderId}). Only the group leader can scan and add friends.`
       });
     }
-    const seatsLeft = leaderRow.partySize - 1 - group.members.length;
-    if (seatsLeft <= 0) {
-      return res
-        .status(409)
-        .json({ error: `This group is full — ${leaderRow.partySize} people are on this booking.` });
+
+    if (store.allotments?.[leaderRow.paymentId]) {
+      return res.status(409).json({ error: 'Your group has already been allotted at the desk.' });
     }
 
-    group.members.push({ name, email, guest: isGuest, joinedAt: new Date().toISOString() });
-    updateStore((state) => {
-      state.groups[code] = group;
+    const friendMerge = store.merges?.[friendRow.paymentId];
+    if (friendMerge) {
+      if (friendMerge.leaderPaymentId.toLowerCase() === leaderRow.paymentId.toLowerCase()) {
+        return res.status(409).json({ error: `${friendRow.name} is already in your group.` });
+      }
+      return res.status(409).json({
+        error: `${friendRow.name}'s QR is already locked in another group (${friendMerge.leaderPaymentId}).`
+      });
+    }
+
+    const friendHasMergedOthers = Object.values(store.merges || {}).some(
+      (m) => String(m.leaderPaymentId || '').toLowerCase() === friendRow.paymentId.toLowerCase()
+    );
+    if (friendHasMergedOthers) {
+      return res.status(409).json({
+        error: `${friendRow.name} already leads a merged group. Have them scan your QR or remove their members first.`
+      });
+    }
+
+    if (store.allotments?.[friendRow.paymentId]) {
+      return res.status(409).json({ error: `${friendRow.name}'s booking is already allotted at the desk.` });
+    }
+
+    const nextStore = updateStore((state) => {
+      state.merges[friendRow.paymentId] = {
+        leaderPaymentId: leaderRow.paymentId,
+        joinedAt: new Date().toISOString()
+      };
       return state;
     });
 
-    const view = await groupView(leaderRow, readStore());
-    const ownRow = rows.find((r) => r.email === email);
-    const ownPassLocked = Boolean(
-      ownRow && (ownRow.qrGenerated || readStore().qr[ownRow.paymentId])
-    );
-    return res.json({ joined: true, group: view, member: { name, email }, ownPassLocked });
+    const group = buildGroupSummary(leaderRow, rows, nextStore);
+    return res.json({
+      ok: true,
+      added: {
+        paymentId: friendRow.paymentId,
+        name: friendRow.name,
+        partySize: friendRow.partySize
+      },
+      group
+    });
   } catch (err) {
     return next(err);
   }
 });
 
-/* -------------------------------- download ------------------------------- */
+app.post('/api/group/unmerge', auth, async (req, res, next) => {
+  try {
+    const rows = await getRows();
+    const row = rows.find((r) => r.email === req.email);
+    if (!row) return res.status(404).json({ error: 'This email is no longer on the guest list.' });
 
-const APK_PATH = path.resolve('apk/techfest-group-pass.apk');
+    const targetId = normalizeCode(req.body?.paymentId || row.paymentId);
+    const store = readStore();
+
+    // Case 1: locked member leaving their leader's group
+    if (targetId === row.paymentId.toLowerCase() && store.merges?.[row.paymentId]) {
+      const leaderId = store.merges[row.paymentId].leaderPaymentId;
+      if (store.allotments?.[leaderId]) {
+        return res.status(409).json({ error: 'Cannot leave — the group is already allotted at the desk.' });
+      }
+      const nextStore = updateStore((state) => {
+        delete state.merges[row.paymentId];
+        return state;
+      });
+      return res.json({ ok: true, group: buildGroupSummary(row, rows, nextStore) });
+    }
+
+    // Case 2: leader removing a merged friend
+    const friendRow = rows.find((r) => r.paymentId.toLowerCase() === targetId);
+    if (!friendRow) return res.status(404).json({ error: 'Booking not found.' });
+
+    const merge = store.merges?.[friendRow.paymentId];
+    if (!merge || merge.leaderPaymentId.toLowerCase() !== row.paymentId.toLowerCase()) {
+      return res.status(404).json({ error: 'That booking is not merged into your group.' });
+    }
+    if (store.allotments?.[row.paymentId]) {
+      return res.status(409).json({ error: 'Cannot unmerge — your group is already allotted at the desk.' });
+    }
+
+    const nextStore = updateStore((state) => {
+      delete state.merges[friendRow.paymentId];
+      return state;
+    });
+    return res.json({ ok: true, group: buildGroupSummary(row, rows, nextStore) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/* ------------------------------ desk scanner ----------------------------- */
+
+app.post('/api/desk/scan', async (req, res, next) => {
+  try {
+    const code = normalizeCode(req.body?.code);
+    if (!code) return res.status(400).json({ accepted: false, status: 'INVALID', error: 'No QR code provided.' });
+
+    const rows = await getRows();
+    const row = rows.find((r) => r.paymentId.toLowerCase() === code);
+    if (!row) {
+      return res.status(404).json({
+        accepted: false,
+        status: 'NOT_FOUND',
+        error: 'No booking in the sheet matches this QR code.'
+      });
+    }
+
+    const store = readStore();
+    const mergeMeta = store.merges?.[row.paymentId];
+    if (mergeMeta) {
+      const leaderRow = rows.find(
+        (r) => r.paymentId.toLowerCase() === String(mergeMeta.leaderPaymentId || '').toLowerCase()
+      );
+      return res.status(409).json({
+        accepted: false,
+        status: 'LOCKED',
+        error: `QR is LOCKED — ${row.name} (${row.paymentId}) joined ${leaderRow?.name || 'another'}'s group (${mergeMeta.leaderPaymentId}). Scan the leader's QR instead.`,
+        paymentId: row.paymentId,
+        name: row.name,
+        partySize: row.partySize,
+        lockedTo: {
+          leaderPaymentId: mergeMeta.leaderPaymentId,
+          leaderName: leaderRow?.name || '',
+          leaderTeam: leaderRow?.team || ''
+        }
+      });
+    }
+
+    const group = buildGroupSummary(row, rows, store);
+    if (group.allotment) {
+      return res.json({
+        accepted: false,
+        status: 'ALREADY_ALLOTTED',
+        error: `Already allotted for ${group.allotment.totalPeople} people at ${group.allotment.at}.`,
+        group
+      });
+    }
+
+    return res.json({
+      accepted: true,
+      status: 'VALID',
+      group
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post('/api/desk/allot', async (req, res, next) => {
+  try {
+    const code = normalizeCode(req.body?.code);
+    const deskNote = String(req.body?.deskNote || '').trim().slice(0, 140);
+    if (!code) return res.status(400).json({ error: 'No QR code provided.' });
+
+    const rows = await getRows();
+    const row = rows.find((r) => r.paymentId.toLowerCase() === code);
+    if (!row) return res.status(404).json({ error: 'No booking matches this QR code.' });
+
+    const store = readStore();
+    const mergeMeta = store.merges?.[row.paymentId];
+    if (mergeMeta) {
+      return res.status(409).json({
+        error: `Cannot allot: this QR is locked to ${mergeMeta.leaderPaymentId}.`
+      });
+    }
+
+    if (store.allotments?.[row.paymentId]) {
+      return res.status(409).json({ error: 'This group has already been allotted.' });
+    }
+
+    const summary = buildGroupSummary(row, rows, store);
+    const allotment = {
+      at: new Date().toISOString(),
+      totalPeople: summary.totalPeople,
+      totalMales: summary.totalMales,
+      totalFemales: summary.totalFemales,
+      bookings: summary.bookings.map((b) => b.paymentId),
+      ...(deskNote ? { deskNote } : {})
+    };
+
+    const nextStore = updateStore((state) => {
+      state.allotments[row.paymentId] = allotment;
+      return state;
+    });
+
+    return res.json({
+      ok: true,
+      allotment,
+      group: buildGroupSummary(row, rows, nextStore)
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/* ------------------------------ static files ----------------------------- */
+
+app.use(express.static(path.resolve('public'), { extensions: ['html'] }));
+
 app.get('/download/apk', (req, res) => {
-  res.download(APK_PATH, 'techfest-group-pass.apk', (err) => {
-    if (err && !res.headersSent) res.status(404).send('The APK has not been built yet.');
+  const apk = path.resolve('apk/techfest-group-pass.apk');
+  res.download(apk, 'techfest-group-pass.apk', (err) => {
+    if (err && !res.headersSent) res.status(404).json({ error: 'APK not built yet.' });
   });
 });
 
-/* -------------------------------- static --------------------------------- */
-
-const publicDir = path.resolve('public');
-app.use(express.static(publicDir, { extensions: ['html'] }));
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/api/')) return next();
-  return res.sendFile(path.join(publicDir, 'index.html'));
+app.use((req, res) => {
+  res.sendFile(path.resolve('public/index.html'));
 });
 
-app.use((err, req, res, next) => {
-  console.error('[api]', err);
-  if (res.headersSent) return next(err);
-  return res.status(500).json({ error: err.message || 'Something went wrong.' });
+app.use((err, req, res, _next) => {
+  console.error('[server]', err);
+  res.status(500).json({ error: err.message || 'Server error' });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`TechFest Group Pass running on http://0.0.0.0:${PORT}`);
-  console.log(`Sheet writes ${sheetWriteEnabled() ? 'enabled (service account loaded)' : 'disabled (no service account)'}`);
+app.listen(PORT, () => {
+  console.log(`TechFest Group Pass listening on http://localhost:${PORT}`);
 });

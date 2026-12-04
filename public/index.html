@@ -3,80 +3,51 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>TechFest · Group Pass</title>
+    <title>TechFest · Accommodation Allotment</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="ambient" aria-hidden="true"></div>
-
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark">TF</span>
-        <span>TechFest <b>Group Pass</b></span>
+        <span>TechFest <b>Allotment</b></span>
       </div>
       <div class="topbar-actions">
-        <button id="signOut" class="btn btn-ghost hidden" type="button">Sign out</button>
+        <button id="serverBtn" class="btn btn-ghost" type="button">Server</button>
+        <button id="resetBtn" class="btn btn-ghost hidden" type="button">New Group</button>
       </div>
     </header>
 
     <main class="shell">
-      <section id="loginView" class="view">
-        <div class="hero">
-          <p class="eyebrow">Entry pass</p>
-          <h1>Your gate pass.<br />One QR per group.</h1>
-          <p class="lede">Sign in with the email on your booking.</p>
-        </div>
-
-        <div class="panel" id="loginPanel">
-          <h2 class="panel-title">Sign in</h2>
-          <form id="loginForm" class="stack">
-            <label class="label" for="loginEmail">Booking email</label>
-            <input id="loginEmail" class="input" type="email" placeholder="you@example.com" autocomplete="email" required />
-            <button class="btn btn-primary" type="submit">Open my pass</button>
-            <p id="loginMsg" class="msg hidden"></p>
-          </form>
-        </div>
-
-        <div class="panel panel-slim" id="joinPanel">
-          <h2 class="panel-title">Join a group</h2>
-          <p class="hint">Scan the leader's QR or type the group code.</p>
-          <form id="joinForm" class="stack">
-            <label class="label" for="joinCode">Group code</label>
-            <div class="row">
-              <input id="joinCode" class="input" placeholder="pay_live_0010" autocomplete="off" />
-              <button class="btn btn-scan" type="button" id="scanBtn">Scan QR</button>
-            </div>
-            <div class="grid2">
-              <div>
-                <label class="label" for="joinName">Name</label>
-                <input id="joinName" class="input" placeholder="Riya" autocomplete="name" />
-              </div>
-              <div>
-                <label class="label" for="joinEmail">Email</label>
-                <input id="joinEmail" class="input" type="email" placeholder="riya@example.com" autocomplete="email" />
-              </div>
-            </div>
-            <button class="btn" type="submit">Join group</button>
-            <p id="joinMsg" class="msg hidden"></p>
-          </form>
-          <div id="joinResult" class="result hidden"></div>
-        </div>
-      </section>
-
-      <section id="appView" class="view hidden"></section>
+      <section id="appView" class="view"></section>
     </main>
 
     <div id="scanner" class="modal hidden">
       <div class="modal-card">
         <div class="modal-head">
-          <h3>Scan group QR</h3>
+          <h3 id="scannerTitle">Scan QR</h3>
           <button class="btn btn-ghost" id="closeScanner" type="button">Close</button>
         </div>
         <div class="video-wrap">
           <video id="scannerVideo" playsinline muted></video>
           <div class="scan-frame" aria-hidden="true"></div>
         </div>
-        <p id="scannerMsg" class="hint">Hold the leader's QR inside the frame.</p>
+        <p id="scannerMsg" class="hint">Hold the QR inside the frame.</p>
+      </div>
+    </div>
+
+    <div id="serverModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>Website Server URL</h3>
+          <button class="btn btn-ghost" id="closeServerModal" type="button">Close</button>
+        </div>
+        <form id="serverForm" class="stack">
+          <label class="label" for="serverUrlInput">Hospitality Website URL</label>
+          <input id="serverUrlInput" class="input" type="url" placeholder="https://your-hospi-web.onrender.com" required />
+          <p class="hint">Requests on Confirm are sent to this website to allot rooms and update Google Sheets.</p>
+          <button class="btn btn-primary" type="submit">Save URL</button>
+        </form>
       </div>
     </div>
 
