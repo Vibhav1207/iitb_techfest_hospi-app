@@ -468,4 +468,238 @@ $('#serverForm').addEventListener('submit', (e) => {
   }
 });
 
+/* ----------------------------- Allotted Logs ------------------------------ */
+
+let logsCache = [];
+let logsSearchQuery = '';
+let roomsCache = [];
+let editingAllotment = null;
+let editingAssignments = [];
+
+function switchTab(tab) {
+  const isAllot = tab === 'allot';
+  $('#appView').classList.toggle('hidden', !isAllot);
+  $('#logsView').classList.toggle('hidden', isAllot);
+  $('#tabAllotBtn').className = `btn ${isAllot ? 'btn-primary' : 'btn-ghost'}`;
+  $('#tabLogsBtn').className = `btn ${!isAllot ? 'btn-primary' : 'btn-ghost'}`;
+  if (!isAllot) loadAppLogs();
+}
+
+async function loadAppLogs() {
+  const box = $('#logsView');
+  box.innerHTML = `<div class="panel"><p class="hint">Loading allotted rooms...</p></div>`;
+  try {
+    const res = await webApi('/api/allotments');
+    logsCache = res.allotments || [];
+    renderLogsView();
+  } catch (err) {
+    box.innerHTML = `
+      <div class="panel">
+        <p class="msg error">${esc(err.message)}</p>
+        <button id="retryLogsBtn" class="btn" type="button" style="margin-top:10px">Retry</button>
+      </div>`;
+    $('#retryLogsBtn')?.addEventListener('click', loadAppLogs);
+  }
+}
+
+function renderLogsView() {
+  const box = $('#logsView');
+  const q = logsSearchQuery.trim().toLowerCase();
+  const list = logsCache.filter((a) => {
+    if (!q) return true;
+    const roomsStr = (a.rooms || []).map((r) => `${r.hostel} ${r.room}`).join(' ');
+    const hay = `${a.group_name} ${a.leader_name} ${a.email} ${a.payment_id} ${roomsStr}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  box.innerHTML = `
+    <div class="panel">
+      <div class="row" style="margin-bottom:12px">
+        <input id="appLogSearch" class="input" placeholder="Search group, email, ID, or room..." value="${esc(logsSearchQuery)}" />
+        <button id="refreshLogsBtn" class="btn" type="button">Refresh</button>
+      </div>
+      ${
+        !list.length
+          ? `<p class="hint">${logsCache.length ? 'No matching groups.' : 'No rooms allotted yet.'}</p>`
+          : `<ul class="booking-list">
+              ${list
+                .map((a) => {
+                  const roomsHtml = (a.rooms || [])
+                    .map(
+                      (r) =>
+                        `<span class="badge badge-ok" style="margin:2px 4px 2px 0;display:inline-block">${esc(r.hostel)} – ${esc(r.room)} (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}${r.password ? ` · pw: ${esc(r.password)}` : ''})</span>`
+                    )
+                    .join('');
+                  const mergedStr = (a.merged_members || []).length
+                    ? `<small>+ ${a.merged_members.length} merged: ${a.merged_members.map((m) => esc(m.name)).join(', ')}</small>`
+                    : '';
+                  const ts = a.updated_at || a.allotted_at;
+                  const timeStr = ts ? new Date(ts).toLocaleString() : '';
+                  return `<li class="booking-item" style="flex-direction:column;align-items:stretch;gap:8px">
+                    <div class="row" style="justify-content:space-between;align-items:flex-start">
+                      <div class="meta">
+                        <b>${esc(a.group_name)}</b>
+                        <small>${esc(a.leader_name)} · ${esc(a.email || 'no email')}</small>
+                        <small><code>${esc(a.payment_id)}</code> · ${a.total_people} ppl (${a.males}M / ${a.females}F)</small>
+                        ${mergedStr}
+                        ${a.note ? `<small>Note: ${esc(a.note)}</small>` : ''}
+                        ${timeStr ? `<small>${esc(timeStr)}</small>` : ''}
+                      </div>
+                      <button class="btn btn-sm" data-edit-pid="${esc(a.payment_id)}" type="button">Change Rooms</button>
+                    </div>
+                    <div>${roomsHtml}</div>
+                  </li>`;
+                })
+                .join('')}
+            </ul>`
+      }
+    </div>
+  `;
+
+  $('#appLogSearch').addEventListener('input', (e) => {
+    logsSearchQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderLogsView();
+    const inp = $('#appLogSearch');
+    inp.focus();
+    inp.setSelectionRange(pos, pos);
+  });
+  $('#refreshLogsBtn').addEventListener('click', loadAppLogs);
+  box.querySelectorAll('[data-edit-pid]').forEach((btn) => {
+    btn.addEventListener('click', () => openAppEditRooms(btn.getAttribute('data-edit-pid')));
+  });
+}
+
+async function openAppEditRooms(pid) {
+  const item = logsCache.find((a) => a.payment_id === pid);
+  if (!item) return;
+  editingAllotment = item;
+  editingAssignments = (item.rooms || []).map((r) => ({
+    hostel: r.hostel,
+    room: r.room,
+    type: r.type,
+    beds: r.mine
+  }));
+  $('#editRoomsNote').value = item.note || '';
+  $('#editRoomsErr').classList.add('hidden');
+  $('#editRoomsSummary').innerHTML = `<b>${esc(item.group_name)}</b> (${esc(item.email || item.payment_id)}) · Need <b>${item.males}M / ${item.females}F</b>`;
+  $('#editRoomsModal').classList.remove('hidden');
+
+  try {
+    const res = await webApi('/api/rooms/available');
+    roomsCache = res.rooms || [];
+    renderAppEditState();
+  } catch (err) {
+    $('#editRoomsErr').textContent = err.message;
+    $('#editRoomsErr').className = 'msg error';
+  }
+}
+
+function renderAppEditState() {
+  if (!editingAllotment) return;
+  const heldMap = {};
+  for (const r of editingAllotment.rooms || []) {
+    heldMap[`${r.hostel}::${r.room}`] = r.mine;
+  }
+  const assignedMap = {};
+  for (const a of editingAssignments) {
+    assignedMap[`${a.hostel}::${a.room}`] = (assignedMap[`${a.hostel}::${a.room}`] || 0) + a.beds;
+  }
+
+  let boys = 0;
+  let girls = 0;
+  const listEl = $('#editRoomsList');
+  listEl.innerHTML =
+    editingAssignments
+      .map((a, idx) => {
+        if (a.type === 'Boys') boys += a.beds;
+        else girls += a.beds;
+        return `<div class="row" style="justify-content:space-between;background:#f4f5f7;padding:8px;border-radius:8px">
+          <div style="flex:1"><b>${esc(a.hostel)} – ${esc(a.room)}</b> <small>(${esc(a.type)})</small></div>
+          <input type="number" min="1" max="5" value="${a.beds}" data-assign-idx="${idx}" class="input" style="max-width:65px" />
+          <button class="btn btn-danger btn-sm" data-assign-del="${idx}" type="button">Remove</button>
+        </div>`;
+      })
+      .join('') || '<p class="hint">No rooms selected. Add one below.</p>';
+
+  listEl.querySelectorAll('[data-assign-idx]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const idx = parseInt(inp.getAttribute('data-assign-idx'), 10);
+      editingAssignments[idx].beds = Math.max(1, parseInt(inp.value, 10) || 1);
+      renderAppEditState();
+    });
+  });
+  listEl.querySelectorAll('[data-assign-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.getAttribute('data-assign-del'), 10);
+      editingAssignments.splice(idx, 1);
+      renderAppEditState();
+    });
+  });
+
+  const match = boys === editingAllotment.males && girls === editingAllotment.females;
+  const banner = $('#editRoomsBanner');
+  banner.className = `msg ${match ? 'ok' : 'warn'}`;
+  banner.textContent = `Assigned: ${boys}/${editingAllotment.males} Boys · ${girls}/${editingAllotment.females} Girls`;
+  $('#saveEditRoomsBtn').disabled = !match;
+
+  const opts = [];
+  for (const r of roomsCache) {
+    const key = `${r.hostel}::${r.room}`;
+    const effFree = r.free + (heldMap[key] || 0) - (assignedMap[key] || 0);
+    if (effFree <= 0) continue;
+    if (r.type === 'Boys' && editingAllotment.males === 0) continue;
+    if (r.type === 'Girls' && editingAllotment.females === 0) continue;
+    opts.push(`<option value="${esc(key)}">${esc(r.type)} · ${esc(r.hostel)} ${esc(r.room)} (${effFree} free)</option>`);
+  }
+  $('#editRoomSelect').innerHTML = opts.length ? opts.join('') : '<option value="">No free rooms</option>';
+}
+
+$('#closeEditRoomsModal').addEventListener('click', () => {
+  $('#editRoomsModal').classList.add('hidden');
+  editingAllotment = null;
+});
+
+$('#addEditRoomBtn').addEventListener('click', () => {
+  const key = $('#editRoomSelect').value;
+  if (!key) return;
+  const [hostel, roomStr] = key.split('::');
+  const room = parseInt(roomStr, 10);
+  const beds = Math.max(1, parseInt($('#editRoomBeds').value, 10) || 1);
+  const meta = roomsCache.find((r) => r.hostel === hostel && r.room === room);
+  if (!meta) return;
+  const existing = editingAssignments.find((a) => a.hostel === hostel && a.room === room);
+  if (existing) existing.beds += beds;
+  else editingAssignments.push({ hostel, room, type: meta.type, beds });
+  renderAppEditState();
+});
+
+$('#saveEditRoomsBtn').addEventListener('click', async () => {
+  if (!editingAllotment) return;
+  const btn = $('#saveEditRoomsBtn');
+  const errEl = $('#editRoomsErr');
+  errEl.classList.add('hidden');
+  btn.disabled = true;
+  try {
+    await webApi(`/api/allotments/${encodeURIComponent(editingAllotment.payment_id)}/rooms`, {
+      method: 'POST',
+      body: {
+        assignments: editingAssignments.map((a) => ({ hostel: a.hostel, room: a.room, beds: a.beds })),
+        note: $('#editRoomsNote').value.trim()
+      }
+    });
+    $('#editRoomsModal').classList.add('hidden');
+    editingAllotment = null;
+    toast('Rooms updated and synced!', 'ok');
+    await loadAppLogs();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.className = 'msg error';
+    btn.disabled = false;
+  }
+});
+
+$('#tabAllotBtn').addEventListener('click', () => switchTab('allot'));
+$('#tabLogsBtn').addEventListener('click', () => switchTab('logs'));
+
 render();

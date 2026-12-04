@@ -19,7 +19,12 @@
     </header>
 
     <main class="shell">
+      <div class="row" style="margin-bottom:14px">
+        <button id="tabAllotBtn" class="btn btn-primary" type="button" style="flex:1">Allot</button>
+        <button id="tabLogsBtn" class="btn btn-ghost" type="button" style="flex:1">Allotted Logs</button>
+      </div>
       <section id="appView" class="view"></section>
+      <section id="logsView" class="view hidden"></section>
     </main>
 
     <div id="scanner" class="modal hidden">
@@ -48,6 +53,26 @@
           <p class="hint">Requests on Confirm are sent to this website to allot rooms and update Google Sheets.</p>
           <button class="btn btn-primary" type="submit">Save URL</button>
         </form>
+      </div>
+    </div>
+
+    <div id="editRoomsModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>Change Allotted Rooms</h3>
+          <button class="btn btn-ghost" id="closeEditRoomsModal" type="button">Close</button>
+        </div>
+        <div id="editRoomsSummary" class="hint" style="margin-bottom:8px"></div>
+        <div id="editRoomsBanner" class="msg warn" style="margin-bottom:10px"></div>
+        <div id="editRoomsList" class="stack" style="margin-bottom:10px"></div>
+        <div class="row" style="margin-bottom:10px">
+          <select id="editRoomSelect" class="input" style="flex:1"></select>
+          <input id="editRoomBeds" class="input" type="number" min="1" max="5" value="1" style="max-width:72px" />
+          <button id="addEditRoomBtn" class="btn" type="button">Add</button>
+        </div>
+        <input id="editRoomsNote" class="input" placeholder="Optional note" style="margin-bottom:10px" />
+        <p id="editRoomsErr" class="msg hidden"></p>
+        <button id="saveEditRoomsBtn" class="btn btn-ok" type="button" style="width:100%">Save Room Changes</button>
       </div>
     </div>
 
