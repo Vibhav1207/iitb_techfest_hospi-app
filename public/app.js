@@ -757,17 +757,90 @@ function renderAppEditState() {
   banner.textContent = `Assigned: ${boys}/${editingAllotment.males} Boys · ${girls}/${editingAllotment.females} Girls`;
   $('#saveEditRoomsBtn').disabled = !match;
 
-  const opts = [];
+  const hostels = [];
+  const seenH = new Set();
   for (const r of roomsCache) {
     const key = `${r.hostel}::${r.room}`;
     const effFree = r.free + (heldMap[key] || 0) - (assignedMap[key] || 0);
     if (effFree <= 0) continue;
     if (r.type === 'Boys' && editingAllotment.males === 0) continue;
     if (r.type === 'Girls' && editingAllotment.females === 0) continue;
-    opts.push(`<option value="${esc(key)}">${esc(r.type)} · ${esc(r.hostel)} ${esc(r.room)} (${effFree} free)</option>`);
+    if (!seenH.has(r.hostel)) {
+      seenH.add(r.hostel);
+      hostels.push({ hostel: r.hostel, type: r.type });
+    }
+  }
+  const hSel = $('#editHostelSelect');
+  const prevH = hSel.value;
+  hSel.innerHTML = hostels.length
+    ? hostels.map((h) => `<option value="${esc(h.hostel)}">${esc(h.type)} · ${esc(h.hostel)}</option>`).join('')
+    : '<option value="">No hostels</option>';
+  if (prevH && seenH.has(prevH)) hSel.value = prevH;
+  renderAppEditRoomsList(heldMap, assignedMap, boys, girls);
+}
+
+function renderAppEditRoomsList(heldMap, assignedMap, curBoys, curGirls) {
+  if (!editingAllotment) return;
+  if (!heldMap) {
+    heldMap = {};
+    for (const r of editingAllotment.rooms || []) heldMap[`${r.hostel}::${r.room}`] = r.mine;
+    assignedMap = {};
+    curBoys = 0;
+    curGirls = 0;
+    for (const a of editingAssignments) {
+      assignedMap[`${a.hostel}::${a.room}`] = (assignedMap[`${a.hostel}::${a.room}`] || 0) + a.beds;
+      if (a.type === 'Boys') curBoys += a.beds;
+      else curGirls += a.beds;
+    }
+  }
+  const chosenHostel = $('#editHostelSelect').value;
+  const opts = [];
+  for (const r of roomsCache) {
+    if (r.hostel !== chosenHostel) continue;
+    const key = `${r.hostel}::${r.room}`;
+    const effFree = r.free + (heldMap[key] || 0) - (assignedMap[key] || 0);
+    if (effFree <= 0) continue;
+    opts.push(`<option value="${esc(key)}" data-free="${effFree}" data-type="${esc(r.type)}">Room ${esc(r.room)} (${effFree} free)</option>`);
   }
   $('#editRoomSelect').innerHTML = opts.length ? opts.join('') : '<option value="">No free rooms</option>';
+  syncAppEditDefaultBeds(curBoys, curGirls);
 }
+
+function syncAppEditDefaultBeds(curBoys, curGirls) {
+  if (!editingAllotment) return;
+  if (curBoys === undefined) {
+    curBoys = editingAssignments.filter((a) => a.type === 'Boys').reduce((s, a) => s + a.beds, 0);
+    curGirls = editingAssignments.filter((a) => a.type === 'Girls').reduce((s, a) => s + a.beds, 0);
+  }
+  const sel = $('#editRoomSelect');
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt || !opt.value) return;
+  const effFree = parseInt(opt.getAttribute('data-free') || '1', 10);
+  const rtype = opt.getAttribute('data-type') || 'Boys';
+  const rem = rtype === 'Boys' ? Math.max(1, editingAllotment.males - curBoys) : Math.max(1, editingAllotment.females - curGirls);
+  $('#editRoomBeds').value = Math.min(effFree, rem);
+}
+
+$('#editHostelSelect').addEventListener('change', () => renderAppEditRoomsList());
+$('#editRoomSelect').addEventListener('change', () => syncAppEditDefaultBeds());
+$('#clearEditRoomsBtn').addEventListener('click', () => {
+  editingAssignments = [];
+  renderAppEditState();
+});
+$('#replaceEditRoomBtn').addEventListener('click', () => {
+  const key = $('#editRoomSelect').value;
+  if (!key || !editingAllotment) return;
+  const [hostel, roomStr] = key.split('::');
+  const room = parseInt(roomStr, 10);
+  const meta = roomsCache.find((r) => r.hostel === hostel && r.room === room);
+  if (!meta) return;
+  const need = meta.type === 'Boys' ? editingAllotment.males : editingAllotment.females;
+  const held = ((editingAllotment.rooms || []).find((r) => r.hostel === hostel && r.room === room)?.mine) || 0;
+  const beds = Math.min(meta.free + held, Math.max(1, need));
+  editingAssignments = editingAssignments.filter((a) => a.type !== meta.type);
+  editingAssignments.push({ hostel, room, type: meta.type, beds });
+  renderAppEditState();
+});
 
 $('#closeEditRoomsModal').addEventListener('click', () => {
   $('#editRoomsModal').classList.add('hidden');
