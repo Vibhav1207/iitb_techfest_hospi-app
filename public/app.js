@@ -257,7 +257,7 @@ function renderRoomsResult(data) {
                     (m) => `<li class="booking-item">
                       <div class="meta">
                         <b>${esc(m.member)}</b>
-                        <small>${esc(m.hostel)} · Room ${esc(m.room)}${m.password ? ` · pw: ${esc(m.password)}` : ''}</small>
+                        <div style="margin-top:4px;font-size:15px;font-weight:700;color:#fff">${esc(m.hostel)} · Room ${esc(m.room)}${m.password ? `<span class="pw-chip">PW: ${esc(m.password)}</span>` : ''}</div>
                       </div>
                     </li>`
                   )
