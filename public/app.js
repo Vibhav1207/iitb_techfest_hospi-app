@@ -236,18 +236,17 @@ function renderRoomsResult(data) {
         <div class="stat"><span class="stat-ico">${ICONS.male}</span><b>${b.males || 0}</b><small>Males</small></div>
         <div class="stat"><span class="stat-ico">${ICONS.female}</span><b>${b.females || 0}</b><small>Females</small></div>
       </div>
-      <ul class="booking-list">
+      <div class="room-hero-list">
         ${rooms
           .map(
-            (r) => `<li class="booking-item">
-              <div class="meta">
-                <b>${esc(r.hostel)} — Room ${esc(r.room)} (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'})</b>
-                <small>${esc(r.type)}${r.password ? ` · Password: ${esc(r.password)}` : ''}</small>
-              </div>
-            </li>`
+            (r) => `<div class="room-hero-card">
+              <div class="room-hero-hostel">${esc(r.hostel)} · ${esc(r.type)} · ${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}</div>
+              <div class="room-hero-num">Room ${esc(r.room)}</div>
+              <div class="room-hero-pass">PW: ${esc(r.password || '—')}</div>
+            </div>`
           )
           .join('')}
-      </ul>
+      </div>
       ${
         members.length
           ? `<details style="margin-top:12px">
@@ -267,8 +266,8 @@ function renderRoomsResult(data) {
             </details>`
           : ''
       }
-      <button id="nextGroupBtn" class="btn btn-primary" type="button" style="margin-top:14px;width:100%">
-        ${ICONS.bed} <span>Next Group / New Allotment</span>
+      <button id="nextGroupBtn" class="btn btn-primary" type="button" style="margin-top:14px;width:100%;font-size:15px;padding:13px">
+        ${ICONS.bed} <span>Next Allotment</span>
       </button>
     </div>
   `;
@@ -674,7 +673,7 @@ function renderLogsView() {
                 const roomsHtml = (a.rooms || [])
                   .map(
                     (r) =>
-                      `<span class="room-chip">${ICONS.bed} ${esc(r.hostel)} – ${esc(r.room)} (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}${r.password ? ` · ${esc(r.password)}` : ''})</span>`
+                      `<span class="room-chip">${ICONS.bed} <b>${esc(r.hostel)} – Room ${esc(r.room)}</b> (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'})${r.password ? `<span class="pw-chip">PW: ${esc(r.password)}</span>` : ''}</span>`
                   )
                   .join('');
                 const mergedStr = (a.merged_members || []).length
