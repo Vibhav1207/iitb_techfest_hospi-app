@@ -48,7 +48,9 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res;
-  const headers = {};
+  const headers = {
+    'x-request-id': `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  };
   if (body) headers['content-type'] = 'application/json';
   if (operatorToken) headers.authorization = `Bearer ${operatorToken}`;
   try {
@@ -105,47 +107,59 @@ function computeTotals() {
   return { males, females, total: males + females };
 }
 
+let lookingUp = false;
 async function lookupLeader(query) {
   const q = String(query || '').trim();
-  if (!q) return;
-  const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
-  leader = res;
-  pendingMembers = [];
-  lastAllotment = null;
-  if (res.booking?.locked) {
-    toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
-  } else if (res.allotted) {
-    toast('This leader is already allotted rooms.', 'info');
-  } else {
-    toast(`Leader ready: ${res.booking.name}`, 'ok');
+  if (!q || lookingUp) return;
+  lookingUp = true;
+  try {
+    const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
+    leader = res;
+    pendingMembers = [];
+    lastAllotment = null;
+    if (res.booking?.locked) {
+      toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
+    } else if (res.allotted) {
+      toast('This leader is already allotted rooms.', 'info');
+    } else {
+      toast(`Leader ready: ${res.booking.name}`, 'ok');
+    }
+    render();
+  } finally {
+    lookingUp = false;
   }
-  render();
 }
 
+let addingMember = false;
 async function addGroupMember(query) {
   const q = String(query || '').trim();
-  if (!q || !leader) return;
-  const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
-  const m = res.booking;
-  if (!m) throw new Error('Booking not found.');
-  if (m.payment_id === leader.booking.payment_id) {
-    throw new Error('This is already the primary group.');
+  if (!q || !leader || addingMember) return;
+  addingMember = true;
+  try {
+    const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
+    const m = res.booking;
+    if (!m) throw new Error('Booking not found.');
+    if (m.payment_id === leader.booking.payment_id) {
+      throw new Error('This is already the primary group.');
+    }
+    if (pendingMembers.some((x) => x.payment_id === m.payment_id)) {
+      throw new Error(`${m.name} (${m.payment_id}) is already added.`);
+    }
+    if ((leader.booking.merged_members || []).some((x) => x.payment_id === m.payment_id)) {
+      throw new Error(`${m.name} (${m.payment_id}) is already merged.`);
+    }
+    if (m.locked) {
+      throw new Error(`${m.name} (${m.payment_id}) is already merged into ${m.merged_into?.payment_id}.`);
+    }
+    if (res.allotted) {
+      throw new Error(`${m.name} (${m.payment_id}) is already allotted rooms.`);
+    }
+    pendingMembers.push(m);
+    toast(`Added ${m.team || m.name} to group.`, 'ok');
+    render();
+  } finally {
+    addingMember = false;
   }
-  if (pendingMembers.some((x) => x.payment_id === m.payment_id)) {
-    throw new Error(`${m.name} (${m.payment_id}) is already added.`);
-  }
-  if ((leader.booking.merged_members || []).some((x) => x.payment_id === m.payment_id)) {
-    throw new Error(`${m.name} (${m.payment_id}) is already merged.`);
-  }
-  if (m.locked) {
-    throw new Error(`${m.name} (${m.payment_id}) is already merged into ${m.merged_into?.payment_id}.`);
-  }
-  if (res.allotted) {
-    throw new Error(`${m.name} (${m.payment_id}) is already allotted rooms.`);
-  }
-  pendingMembers.push(m);
-  toast(`Added ${m.team || m.name} to group.`, 'ok');
-  render();
 }
 
 let allotting = false;
@@ -172,6 +186,12 @@ async function confirmAllotment() {
     toast('Rooms allotted and synced!', 'ok');
     render();
   } catch (err) {
+    if (err.status === 409 && err.data?.already && err.data?.rooms) {
+      lastAllotment = err.data;
+      toast('Rooms already allotted!', 'info');
+      render();
+      return;
+    }
     // If the request timed out or dropped after the server already committed, recover the allotted rooms.
     try {
       const check = await webApi('/api/app/lookup', {
@@ -585,12 +605,20 @@ function switchTab(tab) {
 
 async function loadAppLogs() {
   const box = $('#logsView');
-  box.innerHTML = `<div class="panel"><p class="hint">Loading allotted rooms...</p></div>`;
+  if (logsCache.length) {
+    renderLogsView();
+  } else {
+    box.innerHTML = `<div class="panel"><p class="hint">Loading allotted rooms...</p></div>`;
+  }
   try {
     const res = await webApi('/api/allotments');
     logsCache = res.allotments || [];
     renderLogsView();
   } catch (err) {
+    if (logsCache.length) {
+      toast(`Refresh failed: ${err.message}`, 'error');
+      return;
+    }
     box.innerHTML = `
       <div class="panel">
         <p class="msg error">${esc(err.message)}</p>
