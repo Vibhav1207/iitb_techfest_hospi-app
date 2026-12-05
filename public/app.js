@@ -240,9 +240,14 @@ function renderRoomsResult(data) {
         ${rooms
           .map(
             (r) => `<div class="room-hero-card">
-              <div class="room-hero-hostel">${esc(r.hostel)} · ${esc(r.type)} · ${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}</div>
-              <div class="room-hero-num">Room ${esc(r.room)}</div>
-              <div class="room-hero-pass">PW: ${esc(r.password || '—')}</div>
+              <div>
+                <div class="room-hero-num">Room ${esc(r.room)}</div>
+                <div class="room-hero-pass">PW: ${esc(r.password || '—')}</div>
+              </div>
+              <div class="room-hero-right">
+                <div class="room-hero-hostel">${esc(r.hostel)}</div>
+                <div class="room-hero-beds">${esc(r.type)} · ${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}</div>
+              </div>
             </div>`
           )
           .join('')}

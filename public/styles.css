@@ -671,18 +671,30 @@ code {
   margin: 12px 0;
 }
 .room-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   background: linear-gradient(145deg, rgba(22, 20, 58, 0.96), rgba(14, 13, 38, 0.98));
   border: 1.5px solid rgba(99, 179, 255, 0.55);
   border-radius: 6px;
   padding: 14px 16px;
 }
+.room-hero-right {
+  text-align: right;
+}
 .room-hero-hostel {
-  font-size: 12px;
+  font-size: 22px;
+  font-weight: 800;
+  color: #93c5fd;
+  line-height: 1.15;
+}
+.room-hero-beds {
+  font-size: 14px;
   font-weight: 700;
   color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin-bottom: 4px;
+  margin-top: 4px;
 }
 .room-hero-num {
   font-size: 26px;
