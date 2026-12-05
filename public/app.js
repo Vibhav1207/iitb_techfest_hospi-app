@@ -39,7 +39,7 @@ function toast(text, kind = 'info') {
   toast.timer = setTimeout(() => el.classList.add('hidden'), 4500);
 }
 
-async function webApi(path, { method = 'GET', body, timeoutMs = 15000 } = {}) {
+async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
   const base = webApiBase();
   if (!base) throw new Error('Website server URL is not configured. Tap the Server icon at the top.');
   const ctrl = new AbortController();
@@ -161,6 +161,22 @@ async function confirmAllotment() {
     toast('Rooms allotted and synced!', 'ok');
     render();
   } catch (err) {
+    // If the request timed out or dropped after the server already committed, recover the allotted rooms.
+    try {
+      const check = await webApi('/api/app/lookup', {
+        method: 'POST',
+        body: { query: leader.booking.payment_id },
+        timeoutMs: 15000
+      });
+      if (check.allotted) {
+        lastAllotment = check;
+        toast('Rooms allotted and synced!', 'ok');
+        render();
+        return;
+      }
+    } catch {
+      /* fall through to original error */
+    }
     toast(err.message, 'error');
     if (btn) {
       btn.disabled = false;
@@ -483,26 +499,36 @@ async function openScanner(title, onCode) {
   try {
     const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
     scanStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment' },
+      video: {
+        facingMode: 'environment',
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        advanced: [{ focusMode: 'continuous' }]
+      },
       audio: false
     });
     video.srcObject = scanStream;
     await video.play();
     msg.textContent = 'Hold the QR inside the frame.';
 
+    let detecting = false;
     scanTimer = setInterval(async () => {
-      if (video.readyState < 2) return;
+      if (detecting || video.readyState < 2) return;
+      detecting = true;
       try {
         const codes = await detector.detect(video);
         if (codes.length && codes[0].rawValue) {
           const raw = codes[0].rawValue.trim();
           stopScanner();
+          toast('QR scanned — loading details...', 'info');
           onCode(raw);
         }
       } catch {
         /* ignore frame errors */
+      } finally {
+        detecting = false;
       }
-    }, 300);
+    }, 120);
   } catch (err) {
     msg.textContent = `Camera unavailable: ${err.message}. Enter Email or Payment ID manually.`;
   }
