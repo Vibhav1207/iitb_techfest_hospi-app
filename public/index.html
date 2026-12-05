@@ -25,6 +25,9 @@
           <button id="serverBtn" class="icon-btn" type="button" title="Website Server URL" aria-label="Website Server URL">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
           </button>
+          <button id="authBtn" class="icon-btn" type="button" title="Operator Sign In / Out" aria-label="Operator Sign In / Out">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </button>
           <button id="resetBtn" class="icon-btn hidden" type="button" title="New Group" aria-label="New Group">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
           </button>
@@ -108,6 +111,22 @@
         <input id="editRoomsNote" class="input" placeholder="Optional note" style="margin-bottom:10px" />
         <p id="editRoomsErr" class="msg hidden"></p>
         <button id="saveEditRoomsBtn" class="btn btn-ok" type="button" style="width:100%">Save Room Changes</button>
+      </div>
+    </div>
+
+    <div id="loginModal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>Operator Sign In</h3>
+          <button class="btn btn-ghost btn-sm" id="closeLoginModal" type="button">Close</button>
+        </div>
+        <form id="loginForm" class="stack">
+          <label class="label" for="deskPasswordInput">Desk Password</label>
+          <input id="deskPasswordInput" class="input" type="password" placeholder="Enter desk password" required />
+          <p class="hint">Sign in once to authorize this device with the hospitality server.</p>
+          <p id="loginErr" class="msg hidden"></p>
+          <button id="loginSubmitBtn" class="btn btn-primary" type="submit">Sign In</button>
+        </form>
       </div>
     </div>
 

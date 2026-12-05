@@ -1,5 +1,8 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const WEB_URL_KEY = 'tf.webApiBase';
+const OP_TOKEN_KEY = 'tf.operatorToken';
+
+let operatorToken = localStorage.getItem(OP_TOKEN_KEY) || '';
 
 const webApiBase = () => {
   const saved = localStorage.getItem(WEB_URL_KEY);
@@ -45,10 +48,13 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res;
+  const headers = {};
+  if (body) headers['content-type'] = 'application/json';
+  if (operatorToken) headers.authorization = `Bearer ${operatorToken}`;
   try {
     res = await fetch(`${base}${path}`, {
       method,
-      headers: body ? { 'content-type': 'application/json' } : {},
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: ctrl.signal
     });
@@ -65,6 +71,11 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
     data = await res.json();
   } catch {
     /* ignore non-JSON */
+  }
+  if (res.status === 401 && path !== '/api/app/desk-login') {
+    operatorToken = '';
+    localStorage.removeItem(OP_TOKEN_KEY);
+    openLoginModal();
   }
   if (!res.ok || (data && data.ok === false)) {
     const err = new Error(data?.error || `Request failed (${res.status})`);
@@ -888,5 +899,56 @@ $('#saveEditRoomsBtn').addEventListener('click', async () => {
 
 $('#tabAllotBtn').addEventListener('click', () => switchTab('allot'));
 $('#tabLogsBtn').addEventListener('click', () => switchTab('logs'));
+
+function openLoginModal() {
+  $('#loginErr').classList.add('hidden');
+  $('#deskPasswordInput').value = '';
+  $('#loginModal').classList.remove('hidden');
+}
+
+$('#authBtn').addEventListener('click', async () => {
+  if (operatorToken) {
+    if (confirm('Sign out operator session on this device?')) {
+      try {
+        await webApi('/api/app/desk-logout', { method: 'POST' });
+      } catch {
+        /* best-effort server revocation */
+      }
+      operatorToken = '';
+      localStorage.removeItem(OP_TOKEN_KEY);
+      toast('Signed out.', 'info');
+      openLoginModal();
+    }
+  } else {
+    openLoginModal();
+  }
+});
+$('#closeLoginModal').addEventListener('click', () => {
+  $('#loginModal').classList.add('hidden');
+});
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('#loginSubmitBtn');
+  const errEl = $('#loginErr');
+  errEl.classList.add('hidden');
+  btn.disabled = true;
+  try {
+    const res = await webApi('/api/app/desk-login', {
+      method: 'POST',
+      body: { password: $('#deskPasswordInput').value }
+    });
+    operatorToken = res.token;
+    localStorage.setItem(OP_TOKEN_KEY, operatorToken);
+    $('#loginModal').classList.add('hidden');
+    toast('Operator signed in.', 'ok');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.className = 'msg error';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+if (!operatorToken) openLoginModal();
 
 render();
