@@ -49,7 +49,8 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res;
   const headers = {
-    'x-request-id': `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    'x-request-id': `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    ...(arguments[1]?.headers || {})
   };
   if (body) headers['content-type'] = 'application/json';
   if (operatorToken) headers.authorization = `Bearer ${operatorToken}`;
@@ -67,6 +68,9 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
     throw err;
   } finally {
     clearTimeout(timer);
+  }
+  if (res.status === 304) {
+    return { ok: true, notModified: true };
   }
   let data = null;
   try {
@@ -607,6 +611,7 @@ function switchTab(tab) {
   if (!isAllot) loadAppLogs();
 }
 
+let logsEtag = '';
 async function loadAppLogs() {
   const box = $('#logsView');
   if (logsCache.length) {
@@ -615,7 +620,22 @@ async function loadAppLogs() {
     box.innerHTML = `<div class="panel"><p class="hint">Loading allotted rooms...</p></div>`;
   }
   try {
-    const res = await webApi('/api/allotments');
+    const base = webApiBase();
+    const hdrs = {};
+    if (operatorToken) hdrs.authorization = `Bearer ${operatorToken}`;
+    if (logsEtag) hdrs['If-None-Match'] = logsEtag;
+    const rawRes = await fetch(`${base}/api/allotments`, { headers: hdrs });
+    if (rawRes.status === 304) return;
+    if (rawRes.status === 401) {
+      operatorToken = '';
+      localStorage.removeItem(OP_TOKEN_KEY);
+      openLoginModal();
+      return;
+    }
+    const etag = rawRes.headers.get('ETag');
+    if (etag) logsEtag = etag;
+    const res = await rawRes.json();
+    if (!rawRes.ok || res.ok === false) throw new Error(res.error || `Request failed (${rawRes.status})`);
     logsCache = res.allotments || [];
     renderLogsView();
   } catch (err) {
