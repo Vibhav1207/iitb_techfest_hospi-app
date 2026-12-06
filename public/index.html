@@ -22,6 +22,7 @@
           <span class="brand-edition">Hospi App<br />30th Edition</span>
         </div>
         <div class="topbar-actions">
+          <span id="counterBadge" class="badge" style="font-size:12px;padding:4px 8px;margin-right:4px">Not Signed In</span>
           <button id="serverBtn" class="icon-btn" type="button" title="Website Server URL" aria-label="Website Server URL">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
           </button>
@@ -121,8 +122,15 @@
           <button class="btn btn-ghost btn-sm" id="closeLoginModal" type="button">Close</button>
         </div>
         <form id="loginForm" class="stack">
-          <label class="label" for="deskPasswordInput">Desk Password</label>
-          <input id="deskPasswordInput" class="input" type="password" placeholder="Enter desk password" required />
+          <label class="label" for="loginAccountSelect">Counter / Account</label>
+          <select id="loginAccountSelect" class="input" required>
+            <option value="operator1">Operator 1 — Counter 1</option>
+            <option value="operator2">Operator 2 — Counter 2</option>
+            <option value="operator3">Operator 3 — Counter 3</option>
+            <option value="admin">Administrator</option>
+          </select>
+          <label class="label" for="deskPasswordInput">Password</label>
+          <input id="deskPasswordInput" class="input" type="password" placeholder="Enter operator password" required />
           <p class="hint">Sign in once to authorize this device with the hospitality server.</p>
           <p id="loginErr" class="msg hidden"></p>
           <button id="loginSubmitBtn" class="btn btn-primary" type="submit">Sign In</button>

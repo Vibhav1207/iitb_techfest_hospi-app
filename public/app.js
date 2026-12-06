@@ -1,8 +1,26 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const WEB_URL_KEY = 'tf.webApiBase';
 const OP_TOKEN_KEY = 'tf.operatorToken';
+const OP_META_KEY = 'tf.operatorMeta';
 
 let operatorToken = localStorage.getItem(OP_TOKEN_KEY) || '';
+let operatorMeta = null;
+try { operatorMeta = JSON.parse(localStorage.getItem(OP_META_KEY) || 'null'); } catch { operatorMeta = null; }
+let lastLiveVersion = null;
+
+function updateCounterBadge() {
+  const el = $('#counterBadge');
+  if (!el) return;
+  if (!operatorToken || !operatorMeta) {
+    el.textContent = 'Not Signed In';
+    return;
+  }
+  if (operatorMeta.counter_id) {
+    el.textContent = `Counter ${String(operatorMeta.counter_id).padStart(2, '0')}`;
+  } else {
+    el.textContent = 'Admin';
+  }
+}
 
 const webApiBase = () => {
   const saved = localStorage.getItem(WEB_URL_KEY);
@@ -80,7 +98,10 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
   }
   if (res.status === 401 && path !== '/api/app/desk-login') {
     operatorToken = '';
+    operatorMeta = null;
     localStorage.removeItem(OP_TOKEN_KEY);
+    localStorage.removeItem(OP_META_KEY);
+    updateCounterBadge();
     openLoginModal();
   }
   if (!res.ok || (data && data.ok === false)) {
@@ -96,7 +117,36 @@ function resetAll() {
   leader = null;
   pendingMembers = [];
   lastAllotment = null;
+  lastLiveVersion = null;
   render();
+}
+
+async function handleNextAllotment() {
+  if (operatorMeta && operatorMeta.counter_id) {
+    const btn = $('#nextGroupBtn');
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span>Clearing Display...</span>';
+    }
+    try {
+      const res = await webApi('/api/live/clear', {
+        method: 'POST',
+        body: { expected_version: lastLiveVersion }
+      });
+      if (!res || !res.ok) {
+        throw new Error(res?.error || 'Could not clear live display.');
+      }
+    } catch (err) {
+      toast(`Live display clear failed: ${err.message}`, 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+      }
+      return;
+    }
+  }
+  resetAll();
 }
 
 function computeTotals() {
@@ -187,6 +237,7 @@ async function confirmAllotment() {
       }
     });
     lastAllotment = res;
+    lastLiveVersion = res.live_version || null;
     toast('Rooms allotted and synced!', 'ok');
     render();
   } catch (err) {
@@ -298,7 +349,7 @@ function render() {
 
   if (lastAllotment) {
     root.innerHTML = renderRoomsResult(lastAllotment);
-    $('#nextGroupBtn').addEventListener('click', resetAll);
+    $('#nextGroupBtn').addEventListener('click', handleNextAllotment);
     return;
   }
 
@@ -968,14 +1019,18 @@ function openLoginModal() {
 
 $('#authBtn').addEventListener('click', async () => {
   if (operatorToken) {
-    if (confirm('Sign out operator session on this device?')) {
+    const label = operatorMeta?.counter_id ? `Counter ${String(operatorMeta.counter_id).padStart(2, '0')}` : 'Admin';
+    if (confirm(`Sign out ${label} session on this device?`)) {
       try {
         await webApi('/api/app/desk-logout', { method: 'POST' });
       } catch {
         /* best-effort server revocation */
       }
       operatorToken = '';
+      operatorMeta = null;
       localStorage.removeItem(OP_TOKEN_KEY);
+      localStorage.removeItem(OP_META_KEY);
+      updateCounterBadge();
       toast('Signed out.', 'info');
       openLoginModal();
     }
@@ -993,14 +1048,18 @@ $('#loginForm').addEventListener('submit', async (e) => {
   errEl.classList.add('hidden');
   btn.disabled = true;
   try {
+    const account = $('#loginAccountSelect') ? $('#loginAccountSelect').value : 'admin';
     const res = await webApi('/api/app/desk-login', {
       method: 'POST',
-      body: { password: $('#deskPasswordInput').value }
+      body: { account, password: $('#deskPasswordInput').value }
     });
     operatorToken = res.token;
+    operatorMeta = { role: res.role, counter_id: res.counter_id, username: res.username };
     localStorage.setItem(OP_TOKEN_KEY, operatorToken);
+    localStorage.setItem(OP_META_KEY, JSON.stringify(operatorMeta));
+    updateCounterBadge();
     $('#loginModal').classList.add('hidden');
-    toast('Operator signed in.', 'ok');
+    toast(res.counter_id ? `Signed in to Counter ${String(res.counter_id).padStart(2, '0')}.` : 'Admin signed in.', 'ok');
   } catch (err) {
     errEl.textContent = err.message;
     errEl.className = 'msg error';
@@ -1009,6 +1068,17 @@ $('#loginForm').addEventListener('submit', async (e) => {
   }
 });
 
-if (!operatorToken) openLoginModal();
+updateCounterBadge();
+if (!operatorToken) {
+  openLoginModal();
+} else {
+  webApi('/api/app/me').then((me) => {
+    if (me && me.ok) {
+      operatorMeta = { role: me.role, counter_id: me.counter_id, username: me.username };
+      localStorage.setItem(OP_META_KEY, JSON.stringify(operatorMeta));
+      updateCounterBadge();
+    }
+  }).catch(() => {});
+}
 
 render();
