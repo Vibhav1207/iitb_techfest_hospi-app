@@ -196,6 +196,14 @@ async function confirmAllotment() {
       render();
       return;
     }
+    if (err.status === 503 || (err.status >= 400 && err.status < 500)) {
+      toast(err.message, 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+      return;
+    }
     // If the request timed out or dropped after the server already committed, recover the allotted rooms.
     try {
       const check = await webApi('/api/app/lookup', {
@@ -567,7 +575,7 @@ async function openScanner(title, onCode) {
       } finally {
         detecting = false;
       }
-    }, 120);
+    }, 70);
   } catch (err) {
     msg.textContent = `Camera unavailable: ${err.message}. Enter Email or Payment ID manually.`;
   }
