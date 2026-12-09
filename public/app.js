@@ -38,7 +38,10 @@ const ICONS = {
   bed: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/></svg>`,
   search: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`,
   male: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="14" r="5"/><path d="M19 5l-5.4 5.4"/><path d="M15 5h4v4"/></svg>`,
-  female: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"/><path d="M12 14v7"/><path d="M9 18h6"/></svg>`
+  female: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="5"/><path d="M12 14v7"/><path d="M9 18h6"/></svg>`,
+  hostel: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="1"/><path d="M9 21v-4h6v4M8 7h2M14 7h2M8 11h2M14 11h2"/></svg>`,
+  camera: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>`,
+  eye: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`
 };
 
 let leader = null;
@@ -341,6 +344,102 @@ function renderRoomsResult(data) {
   `;
 }
 
+function renderLiveGenderBlock(label, cls, iconSvg, rooms) {
+  if (!rooms || !rooms.length) return '';
+  const totalPersons = rooms.reduce((acc, r) => acc + (Number(r.mine ?? r.persons) || 0), 0);
+  const byHostel = new Map();
+  for (const r of rooms) {
+    const h = r.hostel || 'Hostel';
+    if (!byHostel.has(h)) byHostel.set(h, []);
+    byHostel.get(h).push(r);
+  }
+  let html = `
+    <section class="live-gender-block">
+      <h2 class="live-gender-pill ${cls}">${iconSvg} <span>${esc(label)} — ${totalPersons} ${totalPersons === 1 ? 'PERSON' : 'PERSONS'}</span></h2>
+  `;
+  for (const [hostel, list] of byHostel.entries()) {
+    html += `
+      <div class="live-hostel-card">
+        <div class="live-hostel-head">${ICONS.hostel} <span>${esc(hostel)}</span></div>
+        <table class="live-room-table">
+          <thead>
+            <tr>
+              <th>ROOM</th>
+              <th>TOTAL PEOPLE</th>
+              <th>ROOM PASSWORD</th>
+            </tr>
+          </thead>
+          <tbody>
+    `;
+    for (const rm of list) {
+      const cnt = rm.mine ?? rm.persons ?? 0;
+      html += `
+        <tr>
+          <td><div class="live-room-cell">${ICONS.bed} <span>Room ${esc(rm.room)}</span></div></td>
+          <td class="live-people-cell">${esc(cnt)}</td>
+          <td class="live-pw-cell"><span class="live-pw-badge">${esc(rm.password || '—')}</span></td>
+        </tr>
+      `;
+    }
+    html += `</tbody></table></div>`;
+  }
+  html += `</section>`;
+  return html;
+}
+
+function openLiveViewModal({ teamName, rooms }) {
+  const list = rooms || [];
+  const boysRooms = [];
+  const girlsRooms = [];
+  const otherRooms = [];
+  for (const r of list) {
+    const t = String(r.type || '').trim().toLowerCase();
+    if (t === 'girls' || t === 'female') girlsRooms.push(r);
+    else if (t === 'boys' || t === 'male') boysRooms.push(r);
+    else otherRooms.push(r);
+  }
+  const countPersons = (arr) => arr.reduce((acc, r) => acc + (Number(r.mine ?? r.persons) || 0), 0);
+  const totalBoys = countPersons(boysRooms);
+  const totalGirls = countPersons(girlsRooms);
+  const totalParticipants = totalBoys + totalGirls + countPersons(otherRooms);
+
+  const body = $('#liveViewBody');
+  body.innerHTML = `
+    <div class="live-panel-wrap">
+      <div class="live-top-tab">ALLOTMENT SUCCESSFUL</div>
+      <div class="live-panel">
+        <div class="live-summary-bar">
+          <h1 class="live-team-name">${esc(teamName || 'Guest Group')}</h1>
+          <div class="live-counts-row">
+            <div class="live-stat-item">
+              <div class="live-stat-top">${ICONS.users} <span>${esc(totalParticipants)}</span></div>
+              <div class="live-stat-label">Participants</div>
+            </div>
+            <div class="live-stat-item">
+              <div class="live-stat-top">${ICONS.male} <span>${esc(totalBoys)}</span></div>
+              <div class="live-stat-label">Boys</div>
+            </div>
+            <div class="live-stat-item">
+              <div class="live-stat-top">${ICONS.female} <span>${esc(totalGirls)}</span></div>
+              <div class="live-stat-label">Girls</div>
+            </div>
+          </div>
+        </div>
+        ${renderLiveGenderBlock('BOYS', 'boys', ICONS.male, boysRooms)}
+        ${renderLiveGenderBlock('GIRLS', 'girls', ICONS.female, girlsRooms)}
+        ${otherRooms.length ? renderLiveGenderBlock('ROOMS', 'boys', ICONS.bed, otherRooms) : ''}
+        <div class="live-photo-wrap">
+          <div class="live-photo-banner">
+            ${ICONS.camera}
+            <span>Please take a photo of your allotment details.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  $('#liveViewModal').classList.remove('hidden');
+}
+
 function render() {
   const root = $('#appView');
   const resetBtn = $('#resetBtn');
@@ -443,7 +542,7 @@ function render() {
               <h3>${leader.allotted ? 'Already Booked &amp; Allotted with Leader' : 'Already Merged with Leader'}</h3>
               <p>This QR is already booked under <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.payment_id)}</code>).${
                 leader.allotted
-                  ? ` Rooms: ${(leader.rooms || []).map((r) => `${esc(r.hostel)} ${esc(r.room)} (${r.mine})`).join(', ')}`
+                  ? ` Allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.`
                   : ' Scan the primary leader instead.'
               }</p>
             </div>`
@@ -452,9 +551,15 @@ function render() {
 
       ${
         !b.locked && leader.allotted
-          ? `<div class="msg warn" style="margin-top:10px">Already allotted: ${(leader.rooms || [])
-              .map((r) => `${esc(r.hostel)} ${esc(r.room)} (${r.mine})`)
-              .join(', ')}</div>`
+          ? `<div class="msg warn" style="margin-top:10px">Already allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.</div>`
+          : ''
+      }
+
+      ${
+        leader.allotted
+          ? `<button id="viewAllottedLiveBtn" class="btn btn-primary" type="button" style="width:100%;margin-top:10px">
+              ${ICONS.eye} <span>View Allotment</span>
+            </button>`
           : ''
       }
     </div>
@@ -531,6 +636,13 @@ function render() {
         : ''
     }
   `;
+
+  if (leader.allotted && $('#viewAllottedLiveBtn')) {
+    $('#viewAllottedLiveBtn').addEventListener('click', () => {
+      const teamName = b.locked ? (b.merged_into?.name || b.team || b.name) : (b.team || b.name);
+      openLiveViewModal({ teamName, rooms: leader.rooms || [] });
+    });
+  }
 
   if (!blocked) {
     $('#scanMemberBtn').addEventListener('click', () =>
@@ -922,7 +1034,8 @@ function renderAppEditRoomsList(heldMap, assignedMap, curBoys, curGirls) {
     const key = `${r.hostel}::${r.room}`;
     const effFree = r.free + (heldMap[key] || 0) - (assignedMap[key] || 0);
     if (effFree <= 0) continue;
-    opts.push(`<option value="${esc(key)}" data-free="${effFree}" data-type="${esc(r.type)}">Room ${esc(r.room)} (${effFree} free)</option>`);
+    const pTag = r.priority === 2 ? ' [Fallback P2]' : '';
+    opts.push(`<option value="${esc(key)}" data-free="${effFree}" data-type="${esc(r.type)}">Room ${esc(r.room)} (${effFree} free)${pTag}</option>`);
   }
   $('#editRoomSelect').innerHTML = opts.length ? opts.join('') : '<option value="">No free rooms</option>';
   syncAppEditDefaultBeds(curBoys, curGirls);
@@ -1040,6 +1153,12 @@ $('#authBtn').addEventListener('click', async () => {
 });
 $('#closeLoginModal').addEventListener('click', () => {
   $('#loginModal').classList.add('hidden');
+});
+$('#closeLiveViewModal').addEventListener('click', () => {
+  $('#liveViewModal').classList.add('hidden');
+});
+$('#liveViewModal').addEventListener('click', (e) => {
+  if (e.target === $('#liveViewModal')) $('#liveViewModal').classList.add('hidden');
 });
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
