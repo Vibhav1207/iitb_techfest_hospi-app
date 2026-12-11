@@ -7,6 +7,8 @@ let operatorToken = localStorage.getItem(OP_TOKEN_KEY) || '';
 let operatorMeta = null;
 try { operatorMeta = JSON.parse(localStorage.getItem(OP_META_KEY) || 'null'); } catch { operatorMeta = null; }
 let lastLiveVersion = null;
+let lastDisplayedAllotment = null;
+let leaderLookupGeneration = 0;
 
 function updateCounterBadge() {
   const el = $('#counterBadge');
@@ -63,18 +65,18 @@ function toast(text, kind = 'info') {
   toast.timer = setTimeout(() => el.classList.add('hidden'), 4500);
 }
 
-async function webApi(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
+async function webApi(path, { method = 'GET', body, timeoutMs = 45000, headers: extraHeaders = {} } = {}) {
   const base = webApiBase();
   if (!base) throw new Error('Website server URL is not configured. Tap the Server icon at the top.');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res;
-  const headers = {
-    'x-request-id': `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    ...(arguments[1]?.headers || {})
-  };
-  if (body) headers['content-type'] = 'application/json';
-  if (operatorToken) headers.authorization = `Bearer ${operatorToken}`;
+  const headers = new Headers({
+    'x-request-id': `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  });
+  for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
+  if (body) headers.set('content-type', 'application/json');
+  if (operatorToken) headers.set('authorization', `Bearer ${operatorToken}`);
   try {
     res = await fetch(`${base}${path}`, {
       method,
@@ -164,13 +166,53 @@ function computeTotals() {
   return { males, females, total: males + females };
 }
 
-let lookingUp = false;
-async function lookupLeader(query) {
+function newDisplayIntentId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const value = Math.floor(Math.random() * 16);
+    return (ch === 'x' ? value : (value & 0x3) | 0x8).toString(16);
+  });
+}
+
+async function publishExistingAllotment(query, paymentId, isCurrent = () => true) {
+  if (!operatorToken || operatorMeta?.role !== 'operator' || !operatorMeta?.counter_id) return null;
+  const current = await webApi('/api/live/intent');
+  if (!isCurrent()) return null;
+  if (!Number.isInteger(current?.revision)) throw new Error('Counter display revision is unavailable.');
+  if (lastDisplayedAllotment?.paymentId === paymentId && lastDisplayedAllotment.revision === current.revision) {
+    return { alreadyDisplayed: true };
+  }
+
+  const requestId = newDisplayIntentId();
+  const intent = await webApi('/api/live/intent', {
+    method: 'POST',
+    body: { request_id: requestId, expected_revision: current.revision }
+  });
+  if (!isCurrent()) return null;
+  if (!intent?.ok || !Number.isInteger(intent.revision)) {
+    throw new Error(intent?.error || 'Counter display intent was not registered.');
+  }
+
+  const result = await webApi('/api/app/lookup', {
+    method: 'POST',
+    body: { query, display_intent: requestId },
+    headers: { 'X-Request-ID': requestId }
+  });
+  if (!result?.allotted || result.live_version == null) {
+    throw new Error('The existing allotment was found, but the counter display was not updated.');
+  }
+  lastLiveVersion = result.live_version;
+  lastDisplayedAllotment = { paymentId, revision: intent.revision };
+  return result;
+}
+
+async function lookupLeader(query, { intentionalScan = false } = {}) {
   const q = String(query || '').trim();
-  if (!q || lookingUp) return;
-  lookingUp = true;
+  if (!q) return;
+  const generation = ++leaderLookupGeneration;
   try {
     const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
+    if (generation !== leaderLookupGeneration) return;
     leader = res;
     pendingMembers = [];
     lastAllotment = null;
@@ -182,8 +224,20 @@ async function lookupLeader(query) {
       toast(`Leader ready: ${res.booking.name}`, 'ok');
     }
     render();
-  } finally {
-    lookingUp = false;
+    if (intentionalScan && res.allotted && operatorMeta?.role === 'operator' && operatorMeta?.counter_id) {
+      try {
+        const displayed = await publishExistingAllotment(
+          q,
+          res.booking.payment_id,
+          () => generation === leaderLookupGeneration
+        );
+        if (generation !== leaderLookupGeneration) return;
+        if (displayed && !displayed.alreadyDisplayed) leader = displayed;
+        render();
+      } catch (err) {
+        if (generation === leaderLookupGeneration) toast(`Allotment found; live display update failed: ${err.message}`, 'error');
+      }
+    }
   }
 }
 
@@ -486,7 +540,7 @@ function render() {
     $('#scanLeaderBtn').addEventListener('click', () =>
       openScanner('Scan Leader QR', async (code) => {
         try {
-          await lookupLeader(code);
+          await lookupLeader(code, { intentionalScan: true });
         } catch (err) {
           toast(err.message, 'error');
         }
@@ -638,9 +692,22 @@ function render() {
   `;
 
   if (leader.allotted && $('#viewAllottedLiveBtn')) {
-    $('#viewAllottedLiveBtn').addEventListener('click', () => {
+    $('#viewAllottedLiveBtn').addEventListener('click', async () => {
+      const paymentId = b.payment_id;
+      const generation = leaderLookupGeneration;
       const teamName = b.locked ? (b.merged_into?.name || b.team || b.name) : (b.team || b.name);
       openLiveViewModal({ teamName, rooms: leader.rooms || [] });
+      try {
+        const displayed = await publishExistingAllotment(paymentId, paymentId, () =>
+          generation === leaderLookupGeneration && leader?.booking?.payment_id === paymentId
+        );
+        if (displayed && !displayed.alreadyDisplayed && generation === leaderLookupGeneration &&
+            leader?.booking?.payment_id === paymentId) {
+          leader = displayed;
+        }
+      } catch (err) {
+        toast(`Allotment found; live display update failed: ${err.message}`, 'error');
+      }
     });
   }
 
