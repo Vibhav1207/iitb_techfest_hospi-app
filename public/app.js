@@ -426,7 +426,61 @@ function formatDiagnosticDuration(milliseconds) {
   return `${milliseconds.toFixed(1)} ms (${(milliseconds / 1000).toFixed(3)} s)`;
 }
 
-function renderAllocationDiagnostics(metrics) {
+const backendTimingLabels = {
+  authentication_ms: 'Authentication',
+  recovery_coordination_ms: 'Recovery coordination',
+  sheet_validation_ms: 'Sheet validation',
+  database_connection_ms: 'Database connection',
+  lock_waiting_ms: 'Lock waiting',
+  booking_lookup_ms: 'Booking lookup',
+  allocation_algorithm_ms: 'Allocation algorithm',
+  database_writes_ms: 'Database writes',
+  live_display_publication_ms: 'Live display publication',
+  commit_ms: 'Commit',
+  response_preparation_ms: 'Response preparation',
+  total_application_ms: 'Total application processing',
+  recovery_connection_ms: 'Recovery database connection',
+  recovery_schema_check_ms: 'Recovery schema check',
+  recovery_request_lock_ms: 'Recovery request lock',
+  recovery_registration_ms: 'Recovery request registration',
+  recovery_finalization_ms: 'Recovery finalization',
+  notification_outbox_enqueue_ms: 'Notification outbox enqueue',
+  sheet_outbox_enqueue_ms: 'Sheet outbox enqueue'
+};
+
+function backendTimingLabel(stage) {
+  return backendTimingLabels[stage] || stage.replace(/_ms$/, '').replace(/_/g, ' ')
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function renderBackendTimingDiagnostics(diagnostics) {
+  const stages = diagnostics?.stages_ms && typeof diagnostics.stages_ms === 'object'
+    ? { ...diagnostics.stages_ms }
+    : {};
+  if (diagnostics?.total_ms != null && !Object.prototype.hasOwnProperty.call(stages, 'total_application_ms')) {
+    stages.total_application_ms = diagnostics.total_ms;
+  }
+  const rows = Object.entries(stages).map(([name, value]) => `
+    <span title="${esc(name)}">${esc(backendTimingLabel(name))}</span>
+    <b>${formatDiagnosticDuration(Number(value))}</b>`).join('');
+  if (!rows) {
+    return '<p class="hint" style="margin:8px 0 0">Backend stage timing was not included in this response.</p>';
+  }
+  const scope = diagnostics.timing_scope
+    ? `<p class="hint" style="margin:8px 0 0">${esc(diagnostics.timing_scope)}</p>`
+    : '';
+  const overlaps = Array.isArray(diagnostics.overlapping) && diagnostics.overlapping.length
+    ? '<p class="hint" style="margin:8px 0 0">Backend stages can overlap; do not add them together. Total application processing is the backend scope total.</p>'
+    : '';
+  return `
+    <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border-subtle)">
+      <b style="font-size:12px">Backend timing stages</b>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:4px 10px;margin-top:6px;font-size:12px">${rows}</div>
+      ${overlaps}${scope}
+    </div>`;
+}
+
+function renderAllocationDiagnostics(metrics, backendDiagnostics = null) {
   const rows = [
     ['Click to request dispatch', metrics.clickToDispatch],
     ['API response wait', metrics.allocationResponseWait],
@@ -443,7 +497,8 @@ function renderAllocationDiagnostics(metrics) {
       ${rows.map(([label, value]) => `<span>${label}</span><b>${formatDiagnosticDuration(value)}</b>`).join('')}
       <span>HTTP response status</span><b>${Number.isFinite(metrics.httpStatus) ? metrics.httpStatus : 'Unavailable'}</b>
       ${metrics.recoveryHttpStatus != null ? `<span>Recovery HTTP status</span><b>${metrics.recoveryHttpStatus}</b>` : ''}
-    </div>`;
+    </div>
+    ${renderBackendTimingDiagnostics(backendDiagnostics)}`;
 }
 
 function renderAllotmentWithDiagnostics(timing, response, recoveryTiming = null) {
@@ -451,7 +506,7 @@ function renderAllotmentWithDiagnostics(timing, response, recoveryTiming = null)
   const metrics = logAllotmentTiming(timing, response, performance.now(), recoveryTiming);
   if (lastAllotment) lastAllotment.performanceDiagnostics = metrics;
   const output = $('#allocationDiagnosticsValues');
-  if (output) output.innerHTML = renderAllocationDiagnostics(metrics);
+  if (output) output.innerHTML = renderAllocationDiagnostics(metrics, response?.timing_diagnostics);
 }
 
 async function confirmAllotment() {
