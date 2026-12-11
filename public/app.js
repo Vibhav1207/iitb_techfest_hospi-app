@@ -9,6 +9,8 @@ try { operatorMeta = JSON.parse(localStorage.getItem(OP_META_KEY) || 'null'); } 
 let lastLiveVersion = null;
 let lastDisplayedAllotment = null;
 let leaderLookupGeneration = 0;
+const displayPublicationOperations = new Map();
+const activeLeaderLookups = new Set();
 
 function updateCounterBadge() {
   const el = $('#counterBadge');
@@ -65,7 +67,7 @@ function toast(text, kind = 'info') {
   toast.timer = setTimeout(() => el.classList.add('hidden'), 4500);
 }
 
-async function webApi(path, { method = 'GET', body, timeoutMs = 45000, headers: extraHeaders = {} } = {}) {
+async function webApi(path, { method = 'GET', body, timeoutMs = 45000, headers: extraHeaders = {}, accept202 = false, timing = null } = {}) {
   const base = webApiBase();
   if (!base) throw new Error('Website server URL is not configured. Tap the Server icon at the top.');
   const ctrl = new AbortController();
@@ -77,13 +79,19 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000, headers: 
   for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
   if (body) headers.set('content-type', 'application/json');
   if (operatorToken) headers.set('authorization', `Bearer ${operatorToken}`);
+  const requestBody = body ? JSON.stringify(body) : undefined;
   try {
+    if (timing) timing.dispatchAt = performance.now();
     res = await fetch(`${base}${path}`, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : undefined,
+      body: requestBody,
       signal: ctrl.signal
     });
+    if (timing) {
+      timing.responseAt = performance.now();
+      timing.httpStatus = res.status;
+    }
   } catch (err) {
     if (err.name === 'AbortError') {
       throw new Error('Server took too long to respond. Please tap again.');
@@ -100,7 +108,10 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000, headers: 
     data = await res.json();
   } catch {
     /* ignore non-JSON */
+  } finally {
+    if (timing) timing.bodyReadAt = performance.now();
   }
+  if (res.status === 202 && accept202) return { ...(data || {}), httpStatus: 202 };
   if (res.status === 401 && path !== '/api/app/desk-login') {
     operatorToken = '';
     operatorMeta = null;
@@ -119,6 +130,7 @@ async function webApi(path, { method = 'GET', body, timeoutMs = 45000, headers: 
 }
 
 function resetAll() {
+  leaderLookupGeneration += 1;
   leader = null;
   pendingMembers = [];
   lastAllotment = null;
@@ -174,68 +186,183 @@ function newDisplayIntentId() {
   });
 }
 
-async function publishExistingAllotment(query, paymentId, isCurrent = () => true) {
-  if (!operatorToken || operatorMeta?.role !== 'operator' || !operatorMeta?.counter_id) return null;
-  const current = await webApi('/api/live/intent');
-  if (!isCurrent()) return null;
-  if (!Number.isInteger(current?.revision)) throw new Error('Counter display revision is unavailable.');
-  if (lastDisplayedAllotment?.paymentId === paymentId && lastDisplayedAllotment.revision === current.revision) {
-    return { alreadyDisplayed: true };
+const waitBriefly = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function notifyDisplayPublication(operation, outcome, isCurrent) {
+  const noticeKey = `${outcome.status}:${outcome.detail || outcome.error || ''}`;
+  if (operation.lastNotice === noticeKey) return;
+  operation.lastNotice = noticeKey;
+  if (outcome.status === 'confirmed') {
+    toast(outcome.alreadyDisplayed
+      ? 'Allotment is already displayed on the current counter.'
+      : 'Allotment displayed on the current counter.', 'ok');
+  } else if (outcome.status === 'pending') {
+    const detail = outcome.detail ? ` ${outcome.detail}` : '';
+    toast(`Allotment details are shown; live display publication is still pending.${detail}`, 'info');
+  } else if (outcome.status === 'superseded' && isCurrent()) {
+    toast('Allotment details are shown; a newer counter action took display focus.', 'info');
+  } else if (outcome.status === 'failed') {
+    toast(`Live display update failed: ${outcome.error}`, 'error');
+  }
+}
+
+async function reconcileDisplayPublication(operation, isCurrent) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (!isCurrent()) {
+      operation.state = 'superseded';
+      return { status: 'superseded' };
+    }
+    let status;
+    try {
+      status = await webApi(`/api/allocation-requests/${encodeURIComponent(operation.requestId)}`, {
+        timeoutMs: 10000,
+        accept202: true
+      });
+    } catch (err) {
+      operation.state = 'pending';
+      return { status: 'pending', detail: `Status check failed: ${err.message}` };
+    }
+    const receipt = status?.result || status;
+    if (status?.state === 'COMMITTED' && receipt?.recovered && receipt.allotted) {
+      operation.state = 'confirmed';
+      lastDisplayedAllotment = { paymentId: operation.paymentId, revision: operation.displayRevision };
+      return { status: 'confirmed', reconciled: true };
+    }
+    if (status?.state === 'FAILED') {
+      operation.state = 'failed';
+      return { status: 'failed', error: status.error || 'The backend marked the display lookup as failed.' };
+    }
+    if (status?.state === 'COMMITTED') {
+      operation.state = 'failed';
+      return { status: 'failed', error: receipt?.error || 'The backend committed the lookup without confirming the display publication.' };
+    }
+    if (status?.state === 'PROCESSING' && attempt === 0) {
+      await waitBriefly(250);
+      continue;
+    }
+    operation.state = 'pending';
+    return { status: 'pending' };
+  }
+  operation.state = 'pending';
+  return { status: 'pending' };
+}
+
+function publishExistingAllotment(query, paymentId, generation, cancelWhenModalCloses = false) {
+  if (!operatorToken || operatorMeta?.role !== 'operator' || !operatorMeta?.counter_id) {
+    return Promise.resolve({ status: 'unavailable' });
+  }
+  const key = String(paymentId || '').trim().toLowerCase();
+  const isCurrent = () => generation === leaderLookupGeneration &&
+    String(leader?.booking?.payment_id || '').toLowerCase() === key &&
+    (!cancelWhenModalCloses || !$('#liveViewModal').classList.contains('hidden'));
+  const existing = displayPublicationOperations.get(key);
+  if (existing?.generation === generation) {
+    if (existing.promise) return existing.promise;
+    if (existing.state === 'pending') {
+      existing.promise = reconcileDisplayPublication(existing, isCurrent)
+        .then((outcome) => {
+          notifyDisplayPublication(existing, outcome, isCurrent);
+          return outcome;
+        })
+        .finally(() => { existing.promise = null; });
+      return existing.promise;
+    }
   }
 
-  const requestId = newDisplayIntentId();
-  const intent = await webApi('/api/live/intent', {
-    method: 'POST',
-    body: { request_id: requestId, expected_revision: current.revision }
-  });
-  if (!isCurrent()) return null;
-  if (!intent?.ok || !Number.isInteger(intent.revision)) {
-    throw new Error(intent?.error || 'Counter display intent was not registered.');
-  }
+  const operation = { paymentId, generation, requestId: null, displayRevision: null, state: 'starting', promise: null };
+  displayPublicationOperations.set(key, operation);
+  operation.lastNotice = 'checking:';
+  toast('Allotment details are shown; checking the current counter display.', 'info');
+  const run = async () => {
+    try {
+      const current = await webApi('/api/live/intent');
+      if (!isCurrent()) return { status: 'superseded' };
+      if (!Number.isInteger(current?.revision)) throw new Error('Counter display revision is unavailable.');
+      if (lastDisplayedAllotment?.paymentId === paymentId && lastDisplayedAllotment.revision === current.revision) {
+        operation.state = 'confirmed';
+        return { status: 'confirmed', alreadyDisplayed: true };
+      }
 
-  const result = await webApi('/api/app/lookup', {
-    method: 'POST',
-    body: { query, display_intent: requestId },
-    headers: { 'X-Request-ID': requestId }
+      operation.requestId = newDisplayIntentId();
+      const intent = await webApi('/api/live/intent', {
+        method: 'POST',
+        body: { request_id: operation.requestId, expected_revision: current.revision }
+      });
+      if (!isCurrent()) return { status: 'superseded' };
+      if (!intent?.ok || !Number.isInteger(intent.revision)) {
+        throw new Error(intent?.error || 'Counter display intent was not registered.');
+      }
+      operation.displayRevision = intent.revision + 1;
+      operation.state = 'publishing';
+
+      const result = await webApi('/api/app/lookup', {
+        method: 'POST',
+        body: { query, display_intent: operation.requestId },
+        headers: { 'X-Request-ID': operation.requestId },
+        accept202: true
+      });
+      if (result?.httpStatus === 202 || result?.state === 'PROCESSING') {
+        return reconcileDisplayPublication(operation, isCurrent);
+      }
+      if (result?.allotted && result.live_version == null) {
+        operation.state = 'superseded';
+        return { status: 'superseded' };
+      }
+      if (!result?.allotted || result.live_version == null) {
+        throw new Error('The existing allotment was found, but the counter display was not updated.');
+      }
+      operation.state = 'confirmed';
+      lastLiveVersion = result.live_version;
+      lastDisplayedAllotment = { paymentId, revision: operation.displayRevision };
+      return { status: 'confirmed' };
+    } catch (err) {
+      if (err.status === 409 && err.message === 'A newer counter action superseded this scan.') {
+        operation.state = 'superseded';
+        return { status: 'superseded' };
+      }
+      operation.state = 'failed';
+      return { status: 'failed', error: err.message };
+    }
+  };
+  const operationPromise = run().then((outcome) => {
+    notifyDisplayPublication(operation, outcome, isCurrent);
+    return outcome;
+  }).finally(() => {
+    operation.promise = null;
   });
-  if (!result?.allotted || result.live_version == null) {
-    throw new Error('The existing allotment was found, but the counter display was not updated.');
+  operation.promise = operationPromise;
+  for (const [otherKey, other] of displayPublicationOperations) {
+    if (otherKey !== key && !other.promise && other.state !== 'pending') displayPublicationOperations.delete(otherKey);
   }
-  lastLiveVersion = result.live_version;
-  lastDisplayedAllotment = { paymentId, revision: intent.revision };
-  return result;
+  return operation.promise;
 }
 
 async function lookupLeader(query, { intentionalScan = false } = {}) {
   const q = String(query || '').trim();
   if (!q) return;
+  const lookupKey = q.toLowerCase();
+  if (activeLeaderLookups.has(lookupKey)) return;
+  activeLeaderLookups.add(lookupKey);
   const generation = ++leaderLookupGeneration;
-  const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
-  if (generation !== leaderLookupGeneration) return;
-  leader = res;
-  pendingMembers = [];
-  lastAllotment = null;
-  if (res.booking?.locked) {
-    toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
-  } else if (res.allotted) {
-    toast('This leader is already allotted rooms.', 'info');
-  } else {
-    toast(`Leader ready: ${res.booking.name}`, 'ok');
-  }
-  render();
-  if (intentionalScan && res.allotted && operatorMeta?.role === 'operator' && operatorMeta?.counter_id) {
-    try {
-      const displayed = await publishExistingAllotment(
-        q,
-        res.booking.payment_id,
-        () => generation === leaderLookupGeneration
-      );
-      if (generation !== leaderLookupGeneration) return;
-      if (displayed && !displayed.alreadyDisplayed) leader = displayed;
-      render();
-    } catch (err) {
-      if (generation === leaderLookupGeneration) toast(`Allotment found; live display update failed: ${err.message}`, 'error');
+  try {
+    const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
+    if (generation !== leaderLookupGeneration) return;
+    leader = res;
+    pendingMembers = [];
+    lastAllotment = null;
+    if (res.booking?.locked) {
+      toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
+    } else if (res.allotted) {
+      toast('This leader is already allotted rooms.', 'info');
+    } else {
+      toast(`Leader ready: ${res.booking.name}`, 'ok');
     }
+    render();
+    if (intentionalScan && res.allotted && operatorMeta?.role === 'operator' && operatorMeta?.counter_id) {
+      await publishExistingAllotment(q, res.booking.payment_id, generation);
+    }
+  } finally {
+    activeLeaderLookups.delete(lookupKey);
   }
 }
 
@@ -272,8 +399,64 @@ async function addGroupMember(query) {
 }
 
 let allotting = false;
+function logAllotmentTiming(timing, response, renderedAt, recoveryTiming = null) {
+  const elapsed = (end, start) => Number.isFinite(end) && Number.isFinite(start)
+    ? Math.round((end - start) * 10) / 10
+    : null;
+  const serverReportedMs = response?.timing_ms == null ? null : Number(response.timing_ms);
+  const metrics = {
+    clickToDispatch: elapsed(timing.dispatchAt, timing.clickAt),
+    allocationResponseWait: elapsed(timing.responseAt, timing.dispatchAt),
+    responseBodyRead: elapsed(timing.bodyReadAt, timing.responseAt),
+    responseToRender: elapsed(renderedAt, timing.bodyReadAt),
+    totalClickToRender: elapsed(renderedAt, timing.clickAt),
+    recoveryDispatch: recoveryTiming ? elapsed(recoveryTiming.dispatchAt, timing.clickAt) : null,
+    recoveryResponseWait: recoveryTiming ? elapsed(recoveryTiming.responseAt, recoveryTiming.dispatchAt) : null,
+    recoveryDuration: recoveryTiming ? elapsed(recoveryTiming.bodyReadAt, recoveryTiming.dispatchAt) : null,
+    backendReported: Number.isFinite(serverReportedMs) ? serverReportedMs : null,
+    httpStatus: timing.httpStatus,
+    recoveryHttpStatus: recoveryTiming?.httpStatus ?? null
+  };
+  console.info('[Allotment timing ms]', metrics);
+  return metrics;
+}
+
+function formatDiagnosticDuration(milliseconds) {
+  if (!Number.isFinite(milliseconds)) return 'Unavailable';
+  return `${milliseconds.toFixed(1)} ms (${(milliseconds / 1000).toFixed(3)} s)`;
+}
+
+function renderAllocationDiagnostics(metrics) {
+  const rows = [
+    ['Click to request dispatch', metrics.clickToDispatch],
+    ['API response wait', metrics.allocationResponseWait],
+    ['Response body processing', metrics.responseBodyRead],
+    ['Response to result render', metrics.responseToRender],
+    ['Total allocation duration', metrics.totalClickToRender],
+    ['Backend reported', metrics.backendReported]
+  ];
+  if (metrics.recoveryDispatch != null) {
+    rows.push(['Recovery request duration', metrics.recoveryDuration]);
+  }
+  return `
+    <div style="display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12px">
+      ${rows.map(([label, value]) => `<span>${label}</span><b>${formatDiagnosticDuration(value)}</b>`).join('')}
+      <span>HTTP response status</span><b>${Number.isFinite(metrics.httpStatus) ? metrics.httpStatus : 'Unavailable'}</b>
+      ${metrics.recoveryHttpStatus != null ? `<span>Recovery HTTP status</span><b>${metrics.recoveryHttpStatus}</b>` : ''}
+    </div>`;
+}
+
+function renderAllotmentWithDiagnostics(timing, response, recoveryTiming = null) {
+  render();
+  const metrics = logAllotmentTiming(timing, response, performance.now(), recoveryTiming);
+  if (lastAllotment) lastAllotment.performanceDiagnostics = metrics;
+  const output = $('#allocationDiagnosticsValues');
+  if (output) output.innerHTML = renderAllocationDiagnostics(metrics);
+}
+
 async function confirmAllotment() {
   if (!leader || allotting) return;
+  const timing = { clickAt: performance.now() };
   allotting = true;
   const btn = $('#confirmAllotBtn');
   const origHtml = btn ? btn.innerHTML : '';
@@ -289,17 +472,18 @@ async function confirmAllotment() {
         leader: { payment_id: leader.booking.payment_id },
         members: pendingMembers.map((m) => ({ payment_id: m.payment_id })),
         note
-      }
+      },
+      timing
     });
     lastAllotment = res;
     lastLiveVersion = res.live_version || null;
     toast('Rooms allotted and synced!', 'ok');
-    render();
+    renderAllotmentWithDiagnostics(timing, res);
   } catch (err) {
     if (err.status === 409 && err.data?.already && err.data?.rooms) {
       lastAllotment = err.data;
       toast('Rooms already allotted!', 'info');
-      render();
+      renderAllotmentWithDiagnostics(timing, err.data);
       return;
     }
     if (err.status === 503 || (err.status >= 400 && err.status < 500)) {
@@ -312,15 +496,17 @@ async function confirmAllotment() {
     }
     // If the request timed out or dropped after the server already committed, recover the allotted rooms.
     try {
+      const recoveryTiming = { clickAt: timing.clickAt };
       const check = await webApi('/api/app/lookup', {
         method: 'POST',
         body: { query: leader.booking.payment_id },
-        timeoutMs: 15000
+        timeoutMs: 15000,
+        timing: recoveryTiming
       });
       if (check.allotted) {
         lastAllotment = check;
         toast('Rooms allotted and synced!', 'ok');
-        render();
+        renderAllotmentWithDiagnostics(timing, check, recoveryTiming);
         return;
       }
     } catch {
@@ -349,6 +535,7 @@ function renderRoomsResult(data) {
       <p class="hint" style="margin-bottom:10px">
         <b>${esc(b.team || b.name)}</b> · ${esc(b.name)} (${esc(b.email || b.payment_id)})
       </p>
+      <p class="hint" style="margin-top:-6px;margin-bottom:10px">Payment ID: <code>${esc(b.payment_id)}</code></p>
       <div class="stats-grid" style="margin-bottom:12px">
         <div class="stat"><span class="stat-ico">${ICONS.users}</span><b>${(b.males || 0) + (b.females || 0)}</b><small>Total</small></div>
         <div class="stat"><span class="stat-ico">${ICONS.male}</span><b>${b.males || 0}</b><small>Males</small></div>
@@ -389,6 +576,10 @@ function renderRoomsResult(data) {
             </details>`
           : ''
       }
+      <details data-temporary-allocation-diagnostics style="margin-top:12px">
+        <summary class="hint" style="cursor:pointer">Performance diagnostics</summary>
+        <div id="allocationDiagnosticsValues" style="margin-top:8px">Timing unavailable</div>
+      </details>
       <button id="nextGroupBtn" class="btn btn-primary" type="button" style="margin-top:14px;width:100%;font-size:15px;padding:13px">
         ${ICONS.bed} <span>Next Allotment</span>
       </button>
@@ -439,7 +630,7 @@ function renderLiveGenderBlock(label, cls, iconSvg, rooms) {
   return html;
 }
 
-function openLiveViewModal({ teamName, rooms }) {
+function openLiveViewModal({ teamName, participantName, paymentId, rooms }) {
   const list = rooms || [];
   const boysRooms = [];
   const girlsRooms = [];
@@ -462,6 +653,8 @@ function openLiveViewModal({ teamName, rooms }) {
       <div class="live-panel">
         <div class="live-summary-bar">
           <h1 class="live-team-name">${esc(teamName || 'Guest Group')}</h1>
+          ${participantName && participantName !== teamName ? `<div style="font-size:13px;color:var(--text-secondary)">${esc(participantName)}</div>` : ''}
+          <div style="font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere">Payment ID: <code>${esc(paymentId || '—')}</code></div>
           <div class="live-counts-row">
             <div class="live-stat-item">
               <div class="live-stat-top">${ICONS.users} <span>${esc(totalParticipants)}</span></div>
@@ -694,18 +887,8 @@ function render() {
       const paymentId = b.payment_id;
       const generation = leaderLookupGeneration;
       const teamName = b.locked ? (b.merged_into?.name || b.team || b.name) : (b.team || b.name);
-      openLiveViewModal({ teamName, rooms: leader.rooms || [] });
-      try {
-        const displayed = await publishExistingAllotment(paymentId, paymentId, () =>
-          generation === leaderLookupGeneration && leader?.booking?.payment_id === paymentId
-        );
-        if (displayed && !displayed.alreadyDisplayed && generation === leaderLookupGeneration &&
-            leader?.booking?.payment_id === paymentId) {
-          leader = displayed;
-        }
-      } catch (err) {
-        toast(`Allotment found; live display update failed: ${err.message}`, 'error');
-      }
+      openLiveViewModal({ teamName, participantName: b.name, paymentId, rooms: leader.rooms || [] });
+      await publishExistingAllotment(paymentId, paymentId, generation, true);
     });
   }
 
@@ -787,12 +970,14 @@ async function openScanner(title, onCode) {
     msg.textContent = 'Hold the QR inside the frame.';
 
     let detecting = false;
+    let scanAccepted = false;
     scanTimer = setInterval(async () => {
-      if (detecting || video.readyState < 2) return;
+      if (detecting || scanAccepted || video.readyState < 2) return;
       detecting = true;
       try {
         const codes = await detector.detect(video);
         if (codes.length && codes[0].rawValue) {
+          scanAccepted = true;
           const raw = codes[0].rawValue.trim();
           stopScanner();
           toast('QR scanned — loading details...', 'info');
