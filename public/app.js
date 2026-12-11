@@ -210,33 +210,31 @@ async function lookupLeader(query, { intentionalScan = false } = {}) {
   const q = String(query || '').trim();
   if (!q) return;
   const generation = ++leaderLookupGeneration;
-  try {
-    const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
-    if (generation !== leaderLookupGeneration) return;
-    leader = res;
-    pendingMembers = [];
-    lastAllotment = null;
-    if (res.booking?.locked) {
-      toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
-    } else if (res.allotted) {
-      toast('This leader is already allotted rooms.', 'info');
-    } else {
-      toast(`Leader ready: ${res.booking.name}`, 'ok');
-    }
-    render();
-    if (intentionalScan && res.allotted && operatorMeta?.role === 'operator' && operatorMeta?.counter_id) {
-      try {
-        const displayed = await publishExistingAllotment(
-          q,
-          res.booking.payment_id,
-          () => generation === leaderLookupGeneration
-        );
-        if (generation !== leaderLookupGeneration) return;
-        if (displayed && !displayed.alreadyDisplayed) leader = displayed;
-        render();
-      } catch (err) {
-        if (generation === leaderLookupGeneration) toast(`Allotment found; live display update failed: ${err.message}`, 'error');
-      }
+  const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
+  if (generation !== leaderLookupGeneration) return;
+  leader = res;
+  pendingMembers = [];
+  lastAllotment = null;
+  if (res.booking?.locked) {
+    toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
+  } else if (res.allotted) {
+    toast('This leader is already allotted rooms.', 'info');
+  } else {
+    toast(`Leader ready: ${res.booking.name}`, 'ok');
+  }
+  render();
+  if (intentionalScan && res.allotted && operatorMeta?.role === 'operator' && operatorMeta?.counter_id) {
+    try {
+      const displayed = await publishExistingAllotment(
+        q,
+        res.booking.payment_id,
+        () => generation === leaderLookupGeneration
+      );
+      if (generation !== leaderLookupGeneration) return;
+      if (displayed && !displayed.alreadyDisplayed) leader = displayed;
+      render();
+    } catch (err) {
+      if (generation === leaderLookupGeneration) toast(`Allotment found; live display update failed: ${err.message}`, 'error');
     }
   }
 }
