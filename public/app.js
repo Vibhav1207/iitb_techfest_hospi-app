@@ -1,4 +1,9 @@
 const $ = (sel, root = document) => root.querySelector(sel);
+function registeredEmail(value) {
+  const email = String(value || '').trim().toLowerCase();
+  if (email.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter or scan a valid registered email.');
+  return email;
+}
 const WEB_URL_KEY = 'tf.webApiBase';
 const OP_TOKEN_KEY = 'tf.operatorToken';
 const OP_META_KEY = 'tf.operatorMeta';
@@ -338,7 +343,7 @@ function publishExistingAllotment(query, paymentId, generation, cancelWhenModalC
 }
 
 async function lookupLeader(query, { intentionalScan = false } = {}) {
-  const q = String(query || '').trim();
+  const q = registeredEmail(query);
   if (!q) return;
   const lookupKey = q.toLowerCase();
   if (activeLeaderLookups.has(lookupKey)) return;
@@ -347,11 +352,12 @@ async function lookupLeader(query, { intentionalScan = false } = {}) {
   try {
     const res = await webApi('/api/app/lookup', { method: 'POST', body: { query: q } });
     if (generation !== leaderLookupGeneration) return;
+    res.booking.email = registeredEmail(res.booking.email);
     leader = res;
     pendingMembers = [];
     lastAllotment = null;
     if (res.booking?.locked) {
-      toast(`Locked QR: merged into ${res.booking.merged_into?.payment_id}`, 'error');
+      toast(`Locked QR: merged into ${res.booking.merged_into?.email}`, 'error');
     } else if (res.allotted) {
       toast('This leader is already allotted rooms.', 'info');
     } else {
@@ -368,7 +374,7 @@ async function lookupLeader(query, { intentionalScan = false } = {}) {
 
 let addingMember = false;
 async function addGroupMember(query) {
-  const q = String(query || '').trim();
+  const q = registeredEmail(query);
   if (!q || !leader || addingMember) return;
   addingMember = true;
   try {
@@ -379,16 +385,16 @@ async function addGroupMember(query) {
       throw new Error('This is already the primary group.');
     }
     if (pendingMembers.some((x) => x.payment_id === m.payment_id)) {
-      throw new Error(`${m.name} (${m.payment_id}) is already added.`);
+      throw new Error(`${m.name} (${m.email || "Email unavailable"}) is already added.`);
     }
     if ((leader.booking.merged_members || []).some((x) => x.payment_id === m.payment_id)) {
-      throw new Error(`${m.name} (${m.payment_id}) is already merged.`);
+      throw new Error(`${m.name} (${m.email || "Email unavailable"}) is already merged.`);
     }
     if (m.locked) {
-      throw new Error(`${m.name} (${m.payment_id}) is already merged into ${m.merged_into?.payment_id}.`);
+      throw new Error(`${m.name} (${m.email || "Email unavailable"}) is already merged into ${m.merged_into?.email}.`);
     }
     if (res.allotted) {
-      throw new Error(`${m.name} (${m.payment_id}) is already allotted rooms.`);
+      throw new Error(`${m.name} (${m.email || "Email unavailable"}) is already allotted rooms.`);
     }
     pendingMembers.push(m);
     toast(`Added ${m.team || m.name} to group.`, 'ok');
@@ -520,19 +526,23 @@ async function confirmAllotment() {
     btn.innerHTML = `<span>Allotting Rooms...</span>`;
   }
   const note = ($('#allotNote')?.value || '').trim();
+  let leaderEmail;
   try {
+    // Keep the lookup identity for this request, including timeout recovery.
+    leaderEmail = registeredEmail(leader.booking.email);
+    const members = pendingMembers.map((m) => ({ email: registeredEmail(m.email) }));
     const res = await webApi('/api/app/allot', {
       method: 'POST',
       body: {
-        leader: { payment_id: leader.booking.payment_id },
-        members: pendingMembers.map((m) => ({ payment_id: m.payment_id })),
+        leader: { email: leaderEmail },
+        members,
         note
       },
       timing
     });
     lastAllotment = res;
     lastLiveVersion = res.live_version || null;
-    toast('Rooms allotted and synced!', 'ok');
+    toast('Rooms allotted. Sheets sync is queued.', 'ok');
     renderAllotmentWithDiagnostics(timing, res);
   } catch (err) {
     if (err.status === 409 && err.data?.already && err.data?.rooms) {
@@ -554,13 +564,13 @@ async function confirmAllotment() {
       const recoveryTiming = { clickAt: timing.clickAt };
       const check = await webApi('/api/app/lookup', {
         method: 'POST',
-        body: { query: leader.booking.payment_id },
+        body: { email: registeredEmail(leaderEmail) },
         timeoutMs: 15000,
         timing: recoveryTiming
       });
       if (check.allotted) {
         lastAllotment = check;
-        toast('Rooms allotted and synced!', 'ok');
+        toast('Rooms allotted. Sheets sync is queued.', 'ok');
         renderAllotmentWithDiagnostics(timing, check, recoveryTiming);
         return;
       }
@@ -588,9 +598,9 @@ function renderRoomsResult(data) {
         <span class="badge badge-ok">✓ ALLOTTED</span>
       </div>
       <p class="hint" style="margin-bottom:10px">
-        <b>${esc(b.team || b.name)}</b> · ${esc(b.name)} (${esc(b.email || b.payment_id)})
+        <b>${esc(b.team || b.name)}</b> · ${esc(b.name)} (${esc(b.email || "Email unavailable")})
       </p>
-      <p class="hint" style="margin-top:-6px;margin-bottom:10px">Payment ID: <code>${esc(b.payment_id)}</code></p>
+      <p class="hint" style="margin-top:-6px;margin-bottom:10px">Registered Email: <code>${esc(b.email)}</code></p>
       <div class="stats-grid" style="margin-bottom:12px">
         <div class="stat"><span class="stat-ico">${ICONS.users}</span><b>${(b.males || 0) + (b.females || 0)}</b><small>Total</small></div>
         <div class="stat"><span class="stat-ico">${ICONS.male}</span><b>${b.males || 0}</b><small>Males</small></div>
@@ -685,7 +695,7 @@ function renderLiveGenderBlock(label, cls, iconSvg, rooms) {
   return html;
 }
 
-function openLiveViewModal({ teamName, participantName, paymentId, rooms }) {
+function openLiveViewModal({ teamName, participantName, paymentId, email, rooms }) {
   const list = rooms || [];
   const boysRooms = [];
   const girlsRooms = [];
@@ -709,7 +719,7 @@ function openLiveViewModal({ teamName, participantName, paymentId, rooms }) {
         <div class="live-summary-bar">
           <h1 class="live-team-name">${esc(teamName || 'Guest Group')}</h1>
           ${participantName && participantName !== teamName ? `<div style="font-size:13px;color:var(--text-secondary)">${esc(participantName)}</div>` : ''}
-          <div style="font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere">Payment ID: <code>${esc(paymentId || '—')}</code></div>
+          <div style="font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere">Registered Email: <code>${esc(email || '—')}</code></div>
           <div class="live-counts-row">
             <div class="live-stat-item">
               <div class="live-stat-top">${ICONS.users} <span>${esc(totalParticipants)}</span></div>
@@ -758,7 +768,7 @@ function render() {
         <p class="eyebrow">Techfest 30th Edition · Hospitality</p>
         <h1>Scan Leader QR or Enter Email</h1>
         <p class="lede">
-          Scan the group leader's emailed QR code. If the QR doesn't scan, enter their booking email or Payment ID.
+          Scan the group leader's emailed QR code. If the QR doesn't scan, enter their registered email.
         </p>
       </div>
 
@@ -770,11 +780,11 @@ function render() {
           <button id="scanLeaderBtn" class="btn btn-outline-cyan" type="button" style="width:100%">
             ${ICONS.qr} <span>Scan Leader QR</span>
           </button>
-          <p class="hint" style="text-align:center">or enter Email / Payment ID</p>
+          <p class="hint" style="text-align:center">or enter Registered Email</p>
           <div class="row">
             <div class="input-wrap">
               <span class="input-icon">${ICONS.mail}</span>
-              <input id="leaderQuery" class="input with-icon" placeholder="leader@email.com or pay_..." autocomplete="off" />
+              <input id="leaderQuery" class="input with-icon" placeholder="leader@email.com" autocomplete="off" />
             </div>
             <button class="btn btn-primary" type="submit">Add</button>
           </div>
@@ -827,7 +837,7 @@ function render() {
         }
       </div>
       <p class="hint">
-        Leader: ${esc(b.name)} &nbsp;|&nbsp; ${esc(b.email || 'no email')} &nbsp;|&nbsp; <code>${esc(b.payment_id)}</code>
+        Leader: ${esc(b.name)} &nbsp;|&nbsp; ${esc(b.email || 'no email')} &nbsp;|&nbsp; <code>${esc(b.email)}</code>
       </p>
 
       <div class="stats-grid">
@@ -840,7 +850,7 @@ function render() {
         b.locked
           ? `<div class="locked-box">
               <h3>${leader.allotted ? 'Already Booked &amp; Allotted with Leader' : 'Already Merged with Leader'}</h3>
-              <p>This QR is already booked under <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.payment_id)}</code>).${
+              <p>This QR is already booked under <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.email)}</code>).${
                 leader.allotted
                   ? ` Allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.`
                   : ' Scan the primary leader instead.'
@@ -876,11 +886,11 @@ function render() {
             <button id="scanMemberBtn" class="btn btn-outline-cyan" type="button" style="width:100%">
               ${ICONS.qr} <span>Scan Friend Group QR</span>
             </button>
-            <p class="hint" style="text-align:center">or add group via Email / Payment ID</p>
+            <p class="hint" style="text-align:center">or add group via Registered Email</p>
             <div class="row">
               <div class="input-wrap">
                 <span class="input-icon">${ICONS.mail}</span>
-                <input id="memberQuery" class="input with-icon" placeholder="friend@email.com or pay_..." autocomplete="off" />
+                <input id="memberQuery" class="input with-icon" placeholder="friend@email.com" autocomplete="off" />
               </div>
               <button class="btn" type="submit">Add</button>
             </div>
@@ -891,7 +901,7 @@ function render() {
             <li class="booking-item">
               <div class="meta">
                 <b>${esc(b.team || b.name)} <span class="badge badge-ok">Primary</span></b>
-                <small>${esc(b.email || b.payment_id)} · ${b.own_males + b.own_females} ppl (${b.own_males}M / ${b.own_females}F)</small>
+                <small>${esc(b.email || "Email unavailable")} · ${b.own_males + b.own_females} ppl (${b.own_males}M / ${b.own_females}F)</small>
               </div>
             </li>
             ${existingMerged
@@ -899,7 +909,7 @@ function render() {
                 (m) => `<li class="booking-item">
                   <div class="meta">
                     <b>${esc(m.team || m.name)} <span class="badge badge-ok">Pre-merged</span></b>
-                    <small>${esc(m.payment_id)} · ${m.males + m.females} ppl (${m.males}M / ${m.females}F)</small>
+                    <small>${esc(m.email || "Email unavailable")} · ${m.males + m.females} ppl (${m.males}M / ${m.females}F)</small>
                   </div>
                 </li>`
               )
@@ -909,7 +919,7 @@ function render() {
                 (m, idx) => `<li class="booking-item">
                   <div class="meta">
                     <b>${esc(m.team || m.name)}</b>
-                    <small>${esc(m.email || m.payment_id)} · ${m.own_males + m.own_females} ppl (${m.own_males}M / ${m.own_females}F)</small>
+                    <small>${esc(m.email || "Email unavailable")} · ${m.own_males + m.own_females} ppl (${m.own_males}M / ${m.own_females}F)</small>
                   </div>
                   <button class="btn btn-danger btn-sm" data-remove-idx="${idx}" type="button">Remove</button>
                 </li>`
@@ -942,8 +952,8 @@ function render() {
       const paymentId = b.payment_id;
       const generation = leaderLookupGeneration;
       const teamName = b.locked ? (b.merged_into?.name || b.team || b.name) : (b.team || b.name);
-      openLiveViewModal({ teamName, participantName: b.name, paymentId, rooms: leader.rooms || [] });
-      await publishExistingAllotment(paymentId, paymentId, generation, true);
+      openLiveViewModal({ teamName, participantName: b.name, paymentId, email: b.email, rooms: leader.rooms || [] });
+      await publishExistingAllotment(b.email, paymentId, generation, true);
     });
   }
 
@@ -1005,7 +1015,7 @@ async function openScanner(title, onCode) {
   msg.textContent = 'Starting camera...';
 
   if (!('BarcodeDetector' in window)) {
-    msg.textContent = 'Camera QR detection is not supported here. Enter Email or Payment ID manually.';
+    msg.textContent = 'Camera QR detection is not supported here. Enter registered email manually.';
     return;
   }
 
@@ -1045,7 +1055,7 @@ async function openScanner(title, onCode) {
       }
     }, 70);
   } catch (err) {
-    msg.textContent = `Camera unavailable: ${err.message}. Enter Email or Payment ID manually.`;
+    msg.textContent = `Camera unavailable: ${err.message}. Enter registered email manually.`;
   }
 }
 
@@ -1154,7 +1164,7 @@ function renderLogsView() {
     <div class="stack" style="margin-bottom:12px">
       <div class="input-wrap">
         <span class="input-icon">${ICONS.search}</span>
-        <input id="appLogSearch" class="input with-icon" placeholder="Search by group, leader, email or payment ID..." value="${esc(logsSearchQuery)}" />
+        <input id="appLogSearch" class="input with-icon" placeholder="Search by group, leader, email..." value="${esc(logsSearchQuery)}" />
       </div>
       <div class="row">
         <select id="appHostelFilter" class="input" style="flex:1">
@@ -1187,7 +1197,7 @@ function renderLogsView() {
                     <div>
                       <div class="log-group-name">${esc(a.group_name)}</div>
                       <div class="log-sub">${esc(a.email || a.leader_name)}</div>
-                      <div class="log-sub"><code>${esc(a.payment_id)}</code> · ${a.total_people} ppl (${a.males}M / ${a.females}F)</div>
+                      <div class="log-sub"><code>${esc(a.email)}</code> · ${a.total_people} ppl (${a.males}M / ${a.females}F)</div>
                       ${mergedStr}
                       ${a.note ? `<div class="log-sub">Note: ${esc(a.note)}</div>` : ''}
                     </div>
@@ -1235,7 +1245,7 @@ async function openAppEditRooms(pid) {
   }));
   $('#editRoomsNote').value = item.note || '';
   $('#editRoomsErr').classList.add('hidden');
-  $('#editRoomsSummary').innerHTML = `<b>${esc(item.group_name)}</b> (${esc(item.email || item.payment_id)}) · Need <b>${item.males}M / ${item.females}F</b>`;
+  $('#editRoomsSummary').innerHTML = `<b>${esc(item.group_name)}</b> (${esc(item.email || "Email unavailable")}) · Need <b>${item.males}M / ${item.females}F</b>`;
   $('#editRoomsModal').classList.remove('hidden');
 
   try {
@@ -1408,7 +1418,7 @@ $('#saveEditRoomsBtn').addEventListener('click', async () => {
   errEl.classList.add('hidden');
   btn.disabled = true;
   try {
-    await webApi(`/api/allotments/${encodeURIComponent(editingAllotment.payment_id)}/rooms`, {
+    await webApi(`/api/allotments/${encodeURIComponent(registeredEmail(editingAllotment.email))}/rooms`, {
       method: 'POST',
       body: {
         assignments: editingAssignments.map((a) => ({ hostel: a.hostel, room: a.room, beds: a.beds })),
