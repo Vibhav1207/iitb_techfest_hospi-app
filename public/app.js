@@ -64,6 +64,14 @@ const esc = (value) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])
   );
 
+const normRoomId = (value) => String(value ?? '').trim();
+const roomKey = (hostel, room) => `${String(hostel ?? '').trim()}::${normRoomId(room)}`;
+const splitRoomKey = (key) => {
+  const s = String(key ?? '');
+  const idx = s.indexOf('::');
+  return idx >= 0 ? [s.slice(0, idx), s.slice(idx + 2)] : [s, ''];
+};
+
 function toast(text, kind = 'info') {
   const el = $('#toast');
   el.textContent = text;
@@ -1239,7 +1247,7 @@ async function openAppEditRooms(pid) {
   editingAllotment = item;
   editingAssignments = (item.rooms || []).map((r) => ({
     hostel: r.hostel,
-    room: r.room,
+    room: normRoomId(r.room),
     type: r.type,
     beds: r.mine
   }));
@@ -1262,11 +1270,12 @@ function renderAppEditState() {
   if (!editingAllotment) return;
   const heldMap = {};
   for (const r of editingAllotment.rooms || []) {
-    heldMap[`${r.hostel}::${r.room}`] = r.mine;
+    heldMap[roomKey(r.hostel, r.room)] = r.mine;
   }
   const assignedMap = {};
   for (const a of editingAssignments) {
-    assignedMap[`${a.hostel}::${a.room}`] = (assignedMap[`${a.hostel}::${a.room}`] || 0) + a.beds;
+    const k = roomKey(a.hostel, a.room);
+    assignedMap[k] = (assignedMap[k] || 0) + a.beds;
   }
 
   let boys = 0;
@@ -1309,7 +1318,7 @@ function renderAppEditState() {
   const hostels = [];
   const seenH = new Set();
   for (const r of roomsCache) {
-    const key = `${r.hostel}::${r.room}`;
+    const key = roomKey(r.hostel, r.room);
     const effFree = r.free + (heldMap[key] || 0) - (assignedMap[key] || 0);
     if (effFree <= 0) continue;
     if (r.type === 'Boys' && editingAllotment.males === 0) continue;
@@ -1332,12 +1341,13 @@ function renderAppEditRoomsList(heldMap, assignedMap, curBoys, curGirls) {
   if (!editingAllotment) return;
   if (!heldMap) {
     heldMap = {};
-    for (const r of editingAllotment.rooms || []) heldMap[`${r.hostel}::${r.room}`] = r.mine;
+    for (const r of editingAllotment.rooms || []) heldMap[roomKey(r.hostel, r.room)] = r.mine;
     assignedMap = {};
     curBoys = 0;
     curGirls = 0;
     for (const a of editingAssignments) {
-      assignedMap[`${a.hostel}::${a.room}`] = (assignedMap[`${a.hostel}::${a.room}`] || 0) + a.beds;
+      const k = roomKey(a.hostel, a.room);
+      assignedMap[k] = (assignedMap[k] || 0) + a.beds;
       if (a.type === 'Boys') curBoys += a.beds;
       else curGirls += a.beds;
     }
@@ -1346,7 +1356,7 @@ function renderAppEditRoomsList(heldMap, assignedMap, curBoys, curGirls) {
   const opts = [];
   for (const r of roomsCache) {
     if (r.hostel !== chosenHostel) continue;
-    const key = `${r.hostel}::${r.room}`;
+    const key = roomKey(r.hostel, r.room);
     const effFree = r.free + (heldMap[key] || 0) - (assignedMap[key] || 0);
     if (effFree <= 0) continue;
     const pTag = r.priority === 2 ? ' [Fallback P2]' : '';
@@ -1380,15 +1390,15 @@ $('#clearEditRoomsBtn').addEventListener('click', () => {
 $('#replaceEditRoomBtn').addEventListener('click', () => {
   const key = $('#editRoomSelect').value;
   if (!key || !editingAllotment) return;
-  const [hostel, roomStr] = key.split('::');
-  const room = parseInt(roomStr, 10);
-  const meta = roomsCache.find((r) => r.hostel === hostel && r.room === room);
+  const [hostel, room] = splitRoomKey(key);
+  const meta = roomsCache.find((r) => r.hostel === hostel && normRoomId(r.room) === room);
   if (!meta) return;
+  const canonicalRoom = normRoomId(meta.room);
   const need = meta.type === 'Boys' ? editingAllotment.males : editingAllotment.females;
-  const held = ((editingAllotment.rooms || []).find((r) => r.hostel === hostel && r.room === room)?.mine) || 0;
+  const held = ((editingAllotment.rooms || []).find((r) => r.hostel === hostel && normRoomId(r.room) === canonicalRoom)?.mine) || 0;
   const beds = Math.min(meta.free + held, Math.max(1, need));
   editingAssignments = editingAssignments.filter((a) => a.type !== meta.type);
-  editingAssignments.push({ hostel, room, type: meta.type, beds });
+  editingAssignments.push({ hostel, room: canonicalRoom, type: meta.type, beds });
   renderAppEditState();
 });
 
@@ -1400,14 +1410,14 @@ $('#closeEditRoomsModal').addEventListener('click', () => {
 $('#addEditRoomBtn').addEventListener('click', () => {
   const key = $('#editRoomSelect').value;
   if (!key) return;
-  const [hostel, roomStr] = key.split('::');
-  const room = parseInt(roomStr, 10);
+  const [hostel, room] = splitRoomKey(key);
   const beds = Math.max(1, parseInt($('#editRoomBeds').value, 10) || 1);
-  const meta = roomsCache.find((r) => r.hostel === hostel && r.room === room);
+  const meta = roomsCache.find((r) => r.hostel === hostel && normRoomId(r.room) === room);
   if (!meta) return;
-  const existing = editingAssignments.find((a) => a.hostel === hostel && a.room === room);
+  const canonicalRoom = normRoomId(meta.room);
+  const existing = editingAssignments.find((a) => a.hostel === hostel && normRoomId(a.room) === canonicalRoom);
   if (existing) existing.beds += beds;
-  else editingAssignments.push({ hostel, room, type: meta.type, beds });
+  else editingAssignments.push({ hostel, room: canonicalRoom, type: meta.type, beds });
   renderAppEditState();
 });
 
@@ -1421,7 +1431,7 @@ $('#saveEditRoomsBtn').addEventListener('click', async () => {
     await webApi(`/api/allotments/${encodeURIComponent(registeredEmail(editingAllotment.email))}/rooms`, {
       method: 'POST',
       body: {
-        assignments: editingAssignments.map((a) => ({ hostel: a.hostel, room: a.room, beds: a.beds })),
+        assignments: editingAssignments.map((a) => ({ hostel: a.hostel, room: normRoomId(a.room), beds: a.beds })),
         note: $('#editRoomsNote').value.trim()
       }
     });
