@@ -624,7 +624,7 @@ function renderRoomsResult(data) {
               </div>
               <div class="room-hero-right">
                 <div class="room-hero-hostel">${esc(r.hostel)}</div>
-                <div class="room-hero-beds">${esc(r.type)} · ${r.mine} ${r.mine === 1 ? 'bed' : 'beds'}</div>
+                <div class="room-hero-beds">${esc(r.type)} · ${r.mine} ${r.mine === 1 ? 'person' : 'people'}</div>
               </div>
             </div>`
           )
@@ -1192,7 +1192,7 @@ function renderLogsView() {
                 const roomsHtml = (a.rooms || [])
                   .map(
                     (r) =>
-                      `<span class="room-chip">${ICONS.bed} <b>${esc(r.hostel)} – Room ${esc(r.room)}</b> (${r.mine} ${r.mine === 1 ? 'bed' : 'beds'})${r.password ? `<span class="pw-chip">PW: ${esc(r.password)}</span>` : ''}</span>`
+                      `<span class="room-chip">${ICONS.bed} <b>${esc(r.hostel)} – Room ${esc(r.room)}</b> (${r.mine} ${r.mine === 1 ? 'person' : 'people'})${r.password ? `<span class="pw-chip">PW: ${esc(r.password)}</span>` : ''}</span>`
                   )
                   .join('');
                 const mergedStr = (a.merged_members || []).length
