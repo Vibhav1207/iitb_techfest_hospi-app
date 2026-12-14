@@ -148,6 +148,10 @@ function resetAll() {
   pendingMembers = [];
   lastAllotment = null;
   lastLiveVersion = null;
+  loadWaitingSummary();
+  setInterval(() => {
+    if (!document.hidden) loadWaitingSummary();
+  }, 4000);
   render();
 }
 
@@ -371,6 +375,10 @@ async function lookupLeader(query, { intentionalScan = false } = {}) {
     } else {
       toast(`Leader ready: ${res.booking.name}`, 'ok');
     }
+    loadWaitingSummary();
+    setInterval(() => {
+      if (!document.hidden) loadWaitingSummary();
+    }, 4000);
     render();
     if (intentionalScan && res.allotted && operatorMeta?.role === 'operator' && operatorMeta?.counter_id) {
       await publishExistingAllotment(q, res.booking.payment_id, generation);
@@ -406,6 +414,10 @@ async function addGroupMember(query) {
     }
     pendingMembers.push(m);
     toast(`Added ${m.team || m.name} to group.`, 'ok');
+    loadWaitingSummary();
+    setInterval(() => {
+      if (!document.hidden) loadWaitingSummary();
+    }, 4000);
     render();
   } finally {
     addingMember = false;
@@ -516,6 +528,10 @@ function renderAllocationDiagnostics(metrics, backendDiagnostics = null) {
 }
 
 function renderAllotmentWithDiagnostics(timing, response, recoveryTiming = null) {
+  loadWaitingSummary();
+  setInterval(() => {
+    if (!document.hidden) loadWaitingSummary();
+  }, 4000);
   render();
   const metrics = logAllotmentTiming(timing, response, performance.now(), recoveryTiming);
   if (lastAllotment) lastAllotment.performanceDiagnostics = metrics;
@@ -550,12 +566,28 @@ async function confirmAllotment() {
     });
     lastAllotment = res;
     lastLiveVersion = res.live_version || null;
-    toast('Rooms allotted. Sheets sync is queued.', 'ok');
+    if (res.waiting_summary) updateWaitingBanner(res.waiting_summary);
+    if (res.allotment_status === 'PARTIALLY_ALLOTTED') {
+      toast('Partial allotment saved; remaining members added to waiting list.', 'info');
+    } else if (res.allotment_status === 'WAITING') {
+      toast('No beds available; group added to priority waiting list.', 'info');
+    } else {
+      toast('Rooms allotted. Sheets sync is queued.', 'ok');
+    }
     renderAllotmentWithDiagnostics(timing, res);
   } catch (err) {
-    if (err.status === 409 && err.data?.already && err.data?.rooms) {
+    if (err.data?.waiting_summary) updateWaitingBanner(err.data.waiting_summary);
+    if (err.status === 409 && err.data?.waiting_paused) {
+      toast(err.message || 'New allotments paused. Clearing priority waiting list.', 'error');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = origHtml;
+      }
+      return;
+    }
+    if (err.status === 409 && err.data?.already && (err.data?.rooms?.length || err.data?.waiting)) {
       lastAllotment = err.data;
-      toast('Rooms already allotted!', 'info');
+      toast(err.data?.rooms?.length ? 'Rooms already allotted!' : 'Group already in waiting list!', 'info');
       renderAllotmentWithDiagnostics(timing, err.data);
       return;
     }
@@ -599,12 +631,24 @@ function renderRoomsResult(data) {
   const b = data.booking;
   const rooms = data.rooms || [];
   const members = data.members || [];
+  const w = data.waiting || null;
+  const status = data.allotment_status || (w && (w.remaining_males > 0 || w.remaining_females > 0) ? (rooms.length ? 'PARTIALLY_ALLOTTED' : 'WAITING') : 'FULLY_ALLOTTED');
+  const titleText = status === 'PARTIALLY_ALLOTTED' ? 'Partial Allotment Saved' : status === 'WAITING' ? 'Added to Waiting List' : 'Allotment Confirmed';
+  const badgeHtml = status === 'PARTIALLY_ALLOTTED'
+    ? '<span class="badge badge-warn">PARTIAL + WAITING</span>'
+    : status === 'WAITING'
+      ? '<span class="badge badge-warn">WAITING LIST</span>'
+      : '<span class="badge badge-ok">✓ ALLOTTED</span>';
+  const waitBanner = w && (w.remaining_males > 0 || w.remaining_females > 0)
+    ? `<div class="msg warn" style="margin-bottom:10px">Waiting List: <b>${w.remaining_males || 0} Boys</b>, <b>${w.remaining_females || 0} Girls</b> pending automatic allotment.</div>`
+    : '';
   return `
     <div class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">Allotment Confirmed</h2>
-        <span class="badge badge-ok">✓ ALLOTTED</span>
+        <h2 class="panel-title">${titleText}</h2>
+        ${badgeHtml}
       </div>
+      ${waitBanner}
       <p class="hint" style="margin-bottom:10px">
         <b>${esc(b.team || b.name)}</b> · ${esc(b.name)} (${esc(b.email || "Email unavailable")})
       </p>
@@ -616,8 +660,8 @@ function renderRoomsResult(data) {
       </div>
       <div class="room-hero-list">
         ${rooms
-          .map(
-            (r) => `<div class="room-hero-card">
+      .map(
+        (r) => `<div class="room-hero-card">
               <div>
                 <div class="room-hero-num">Room ${esc(r.room)}</div>
                 <div class="room-hero-pass">PW: ${esc(r.password || '—')}</div>
@@ -627,28 +671,27 @@ function renderRoomsResult(data) {
                 <div class="room-hero-beds">${esc(r.type)} · ${r.mine} ${r.mine === 1 ? 'person' : 'people'}</div>
               </div>
             </div>`
-          )
-          .join('')}
+      )
+      .join('')}
       </div>
-      ${
-        members.length
-          ? `<details style="margin-top:12px">
+      ${members.length
+      ? `<details style="margin-top:12px">
               <summary class="hint" style="cursor:pointer">Member-by-member breakdown (${members.length})</summary>
               <ul class="booking-list" style="margin-top:8px">
                 ${members
-                  .map(
-                    (m) => `<li class="booking-item">
+        .map(
+          (m) => `<li class="booking-item">
                       <div class="meta">
                         <b>${esc(m.member)}</b>
                         <div style="margin-top:4px;font-size:15px;font-weight:700;color:#fff">${esc(m.hostel)} · Room ${esc(m.room)}${m.password ? `<span class="pw-chip">PW: ${esc(m.password)}</span>` : ''}</div>
                       </div>
                     </li>`
-                  )
-                  .join('')}
+        )
+        .join('')}
               </ul>
             </details>`
-          : ''
-      }
+      : ''
+    }
       <details data-temporary-allocation-diagnostics style="margin-top:12px">
         <summary class="hint" style="cursor:pointer">Performance diagnostics</summary>
         <div id="allocationDiagnosticsValues" style="margin-top:8px">Timing unavailable</div>
@@ -828,7 +871,10 @@ function render() {
   }
 
   const b = leader.booking;
-  const blocked = Boolean(b.locked || leader.allotted);
+  if (leader.waiting_summary) updateWaitingBanner(leader.waiting_summary);
+  const wEntry = leader.waiting;
+  const hasActiveWait = Boolean(wEntry && (wEntry.remaining_males > 0 || wEntry.remaining_females > 0));
+  const blocked = Boolean(b.locked || leader.allotted || hasActiveWait);
   const totals = computeTotals();
   const existingMerged = b.merged_members || [];
 
@@ -836,13 +882,14 @@ function render() {
     <div class="panel">
       <div class="panel-head">
         <h2 class="panel-title">${esc(b.team || b.name)}</h2>
-        ${
-          b.locked
-            ? '<span class="badge badge-err">LOCKED QR</span>'
-            : leader.allotted
-              ? '<span class="badge badge-warn">ALREADY ALLOTTED</span>'
-              : '<span class="badge badge-ok">✓ LEADER READY</span>'
-        }
+        ${b.locked
+      ? '<span class="badge badge-err">LOCKED QR</span>'
+      : hasActiveWait
+        ? `<span class="badge badge-warn">${leader.allotted ? 'PARTIAL + WAITING' : 'WAITING LIST'}</span>`
+        : leader.allotted
+          ? '<span class="badge badge-warn">ALREADY ALLOTTED</span>'
+          : '<span class="badge badge-ok">✓ LEADER READY</span>'
+    }
       </div>
       <p class="hint">
         Leader: ${esc(b.name)} &nbsp;|&nbsp; ${esc(b.email || 'no email')} &nbsp;|&nbsp; <code>${esc(b.email)}</code>
@@ -854,37 +901,34 @@ function render() {
         <div class="stat"><span class="stat-ico">${ICONS.female}</span><b>${totals.females}</b><small>Females</small></div>
       </div>
 
-      ${
-        b.locked
-          ? `<div class="locked-box">
+      ${b.locked
+      ? `<div class="locked-box">
               <h3>${leader.allotted ? 'Already Booked &amp; Allotted with Leader' : 'Already Merged with Leader'}</h3>
-              <p>This QR is already booked under <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.email)}</code>).${
-                leader.allotted
-                  ? ` Allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.`
-                  : ' Scan the primary leader instead.'
-              }</p>
+              <p>This QR is already booked under <b>${esc(b.merged_into?.name)}</b> (<code>${esc(b.merged_into?.email)}</code>).${leader.allotted
+        ? ` Allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.`
+        : ' Scan the primary leader instead.'
+      }</p>
             </div>`
-          : ''
-      }
+      : ''
+    }
 
-      ${
-        !b.locked && leader.allotted
-          ? `<div class="msg warn" style="margin-top:10px">Already allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.</div>`
-          : ''
-      }
+      ${!b.locked && hasActiveWait
+      ? `<div class="msg warn" style="margin-top:10px">${leader.allotted ? `Partially allotted (${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}) · ` : ''}Waiting List: <b>${wEntry.remaining_males} Boys</b>, <b>${wEntry.remaining_females} Girls</b> pending automatic allotment.</div>`
+      : !b.locked && leader.allotted
+        ? `<div class="msg warn" style="margin-top:10px">Already allotted across ${(leader.rooms || []).length} ${(leader.rooms || []).length === 1 ? 'room' : 'rooms'}.</div>`
+        : ''
+    }
 
-      ${
-        leader.allotted
-          ? `<button id="viewAllottedLiveBtn" class="btn btn-primary" type="button" style="width:100%;margin-top:10px">
+      ${leader.allotted
+      ? `<button id="viewAllottedLiveBtn" class="btn btn-primary" type="button" style="width:100%;margin-top:10px">
               ${ICONS.eye} <span>View Allotment</span>
             </button>`
-          : ''
-      }
+      : ''
+    }
     </div>
 
-    ${
-      !blocked
-        ? `
+    ${!blocked
+      ? `
         <div class="panel">
           <div class="panel-head">
             <h2 class="panel-title">${ICONS.userPlus} <span>2. Add Another Group to Merge (Optional)</span></h2>
@@ -913,26 +957,26 @@ function render() {
               </div>
             </li>
             ${existingMerged
-              .map(
-                (m) => `<li class="booking-item">
+        .map(
+          (m) => `<li class="booking-item">
                   <div class="meta">
                     <b>${esc(m.team || m.name)} <span class="badge badge-ok">Pre-merged</span></b>
                     <small>${esc(m.email || "Email unavailable")} · ${m.males + m.females} ppl (${m.males}M / ${m.females}F)</small>
                   </div>
                 </li>`
-              )
-              .join('')}
+        )
+        .join('')}
             ${pendingMembers
-              .map(
-                (m, idx) => `<li class="booking-item">
+        .map(
+          (m, idx) => `<li class="booking-item">
                   <div class="meta">
                     <b>${esc(m.team || m.name)}</b>
                     <small>${esc(m.email || "Email unavailable")} · ${m.own_males + m.own_females} ppl (${m.own_males}M / ${m.own_females}F)</small>
                   </div>
                   <button class="btn btn-danger btn-sm" data-remove-idx="${idx}" type="button">Remove</button>
                 </li>`
-              )
-              .join('')}
+        )
+        .join('')}
           </ul>
         </div>
 
@@ -945,13 +989,13 @@ function render() {
               <span class="input-icon">${ICONS.pencil}</span>
               <input id="allotNote" class="input with-icon" placeholder="Optional desk note" />
             </div>
-            <button id="confirmAllotBtn" class="btn btn-ok" type="button" style="width:100%">
-              ${ICONS.bed} <span>Confirm &amp; Allot Rooms (${totals.total} ${totals.total === 1 ? 'Person' : 'People'}) →</span>
+            <button id="confirmAllotBtn" class="btn btn-ok" type="button" style="width:100%" ${waitingSummary.paused ? 'disabled' : ''}>
+              ${ICONS.bed} <span>${waitingSummary.paused ? 'Paused — Clearing Waiting List' : `Confirm &amp; Allot Rooms (${totals.total} ${totals.total === 1 ? 'Person' : 'People'}) →`}</span>
             </button>
           </div>
         </div>
         `
-        : ''
+      : ''
     }
   `;
 
@@ -994,6 +1038,10 @@ function render() {
       btn.addEventListener('click', () => {
         const idx = parseInt(btn.getAttribute('data-remove-idx'), 10);
         pendingMembers.splice(idx, 1);
+        loadWaitingSummary();
+        setInterval(() => {
+          if (!document.hidden) loadWaitingSummary();
+        }, 4000);
         render();
       });
     });
@@ -1096,13 +1144,102 @@ let roomsCache = [];
 let editingAllotment = null;
 let editingAssignments = [];
 
+let waitingSummary = { boys_waiting: 0, girls_waiting: 0, total_waiting: 0, waiting_groups: 0, paused: false };
+let waitingEntriesCache = [];
+
+function updateWaitingBanner(summary) {
+  if (!summary) return;
+  waitingSummary = summary;
+  const paused = Boolean(summary.paused);
+  const banner = $('#waitingGlobalBanner');
+  const countEl = $('#waitingTabCount');
+  if (countEl) countEl.textContent = summary.total_waiting > 0 ? `(${summary.total_waiting})` : '';
+  if (banner) {
+    if (paused) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `<b>New allotments paused. Clearing priority waiting list.</b><br><small>Status: Paused · Boys Waiting: ${summary.boys_waiting} · Girls Waiting: ${summary.girls_waiting} · Total: ${summary.total_waiting} (${summary.waiting_groups} ${summary.waiting_groups === 1 ? 'group' : 'groups'})</small>`;
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+  const cBtn = $('#confirmAllotBtn');
+  if (cBtn && !allotting) {
+    cBtn.disabled = paused;
+    if (paused) cBtn.innerHTML = `${ICONS.bed} <span>Paused — Clearing Waiting List</span>`;
+  }
+}
+
+async function loadWaitingSummary() {
+  if (!operatorToken || !webApiBase()) return;
+  try {
+    const res = await webApi('/api/stats');
+    if (res?.waiting) updateWaitingBanner(res.waiting);
+  } catch { /* ignore background poll error */ }
+}
+
+async function loadWaitingView() {
+  const box = $('#waitingView');
+  box.innerHTML = `<div class="panel"><p class="hint">Loading waiting list...</p></div>`;
+  try {
+    const res = await webApi('/api/waiting-list');
+    const s = res.summary || waitingSummary;
+    updateWaitingBanner(s);
+    waitingEntriesCache = res.entries || [];
+    box.innerHTML = `
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Priority Waiting List</h2>
+          <span class="badge ${s.paused ? 'badge-warn' : 'badge-ok'}">${s.paused ? 'PAUSED' : 'ACTIVE'}</span>
+        </div>
+        <div class="stats-grid" style="margin-bottom:10px">
+          <div class="stat"><b>${s.boys_waiting}</b><small>Boys Waiting</small></div>
+          <div class="stat"><b>${s.girls_waiting}</b><small>Girls Waiting</small></div>
+          <div class="stat"><b>${s.total_waiting}</b><small>Total (${s.waiting_groups} grp)</small></div>
+        </div>
+        ${s.paused ? '<div class="msg warn" style="margin-bottom:10px">New allotments paused. Clearing priority waiting list.</div>' : ''}
+        <button id="refreshWaitingBtn" class="btn" type="button" style="width:100%">Refresh Waiting List</button>
+      </div>
+      ${!waitingEntriesCache.length
+        ? `<div class="panel"><p class="hint">No groups currently waiting.</p></div>`
+        : `<div class="stack">${waitingEntriesCache.map((e) => {
+          const origTotal = (e.original_males || 0) + (e.original_females || 0);
+          const ts = e.created_at ? new Date(e.created_at).toLocaleString() : '';
+          const roomsHtml = (e.rooms || []).map((r) =>
+            `<span class="room-chip">${ICONS.bed} <b>${esc(r.hostel)} – Room ${esc(r.room)}</b> (${r.mine} ${r.mine === 1 ? 'person' : 'people'})</span>`
+          ).join('');
+          return `<div class="log-card">
+                <div class="log-card-top">
+                  <div>
+                    <div class="log-group-name">${esc(e.team_name || e.leader_name)}</div>
+                    <div class="log-sub">${esc(e.leader_name)} · ${esc(e.leader_email || 'no email')}</div>
+                    <div class="log-sub">Size: ${origTotal} (${e.original_males}M/${e.original_females}F) · Allotted: ${e.allotted_males}M/${e.allotted_females}F · <b>Pending: ${e.remaining_males}M/${e.remaining_females}F</b></div>
+                    <div class="log-sub">Since: ${esc(ts)}</div>
+                  </div>
+                  <span class="badge badge-warn">${esc(e.status)}</span>
+                </div>
+                ${roomsHtml ? `<div class="log-rooms-row">${roomsHtml}</div>` : ''}
+              </div>`;
+        }).join('')}</div>`
+      }
+    `;
+    $('#refreshWaitingBtn').addEventListener('click', loadWaitingView);
+  } catch (err) {
+    box.innerHTML = `<div class="panel"><p class="msg error">${esc(err.message)}</p></div>`;
+  }
+}
+
 function switchTab(tab) {
   const isAllot = tab === 'allot';
+  const isWait = tab === 'waiting';
+  const isLogs = tab === 'logs';
   $('#appView').classList.toggle('hidden', !isAllot);
-  $('#logsView').classList.toggle('hidden', isAllot);
+  $('#waitingView').classList.toggle('hidden', !isWait);
+  $('#logsView').classList.toggle('hidden', !isLogs);
   $('#tabAllotBtn').classList.toggle('active', isAllot);
-  $('#tabLogsBtn').classList.toggle('active', !isAllot);
-  if (!isAllot) loadAppLogs();
+  $('#tabWaitingBtn').classList.toggle('active', isWait);
+  $('#tabLogsBtn').classList.toggle('active', isLogs);
+  if (isWait) loadWaitingView();
+  if (isLogs) loadAppLogs();
 }
 
 let logsEtag = '';
@@ -1183,24 +1320,23 @@ function renderLogsView() {
       </div>
     </div>
 
-    ${
-      !list.length
-        ? `<div class="panel"><p class="hint">${logsCache.length ? 'No matching groups.' : 'No rooms allotted yet.'}</p></div>`
-        : `<div class="stack">
+    ${!list.length
+      ? `<div class="panel"><p class="hint">${logsCache.length ? 'No matching groups.' : 'No rooms allotted yet.'}</p></div>`
+      : `<div class="stack">
             ${list
-              .map((a) => {
-                const roomsHtml = (a.rooms || [])
-                  .map(
-                    (r) =>
-                      `<span class="room-chip">${ICONS.bed} <b>${esc(r.hostel)} – Room ${esc(r.room)}</b> (${r.mine} ${r.mine === 1 ? 'person' : 'people'})${r.password ? `<span class="pw-chip">PW: ${esc(r.password)}</span>` : ''}</span>`
-                  )
-                  .join('');
-                const mergedStr = (a.merged_members || []).length
-                  ? `<div class="log-sub">+ ${a.merged_members.length} merged: ${a.merged_members.map((m) => esc(m.name)).join(', ')}</div>`
-                  : '';
-                const ts = a.updated_at || a.allotted_at;
-                const timeStr = ts ? new Date(ts).toLocaleString() : '';
-                return `<div class="log-card">
+        .map((a) => {
+          const roomsHtml = (a.rooms || [])
+            .map(
+              (r) =>
+                `<span class="room-chip">${ICONS.bed} <b>${esc(r.hostel)} – Room ${esc(r.room)}</b> (${r.mine} ${r.mine === 1 ? 'person' : 'people'})${r.password ? `<span class="pw-chip">PW: ${esc(r.password)}</span>` : ''}</span>`
+            )
+            .join('');
+          const mergedStr = (a.merged_members || []).length
+            ? `<div class="log-sub">+ ${a.merged_members.length} merged: ${a.merged_members.map((m) => esc(m.name)).join(', ')}</div>`
+            : '';
+          const ts = a.updated_at || a.allotted_at;
+          const timeStr = ts ? new Date(ts).toLocaleString() : '';
+          return `<div class="log-card">
                   <div class="log-card-top">
                     <div>
                       <div class="log-group-name">${esc(a.group_name)}</div>
@@ -1217,8 +1353,8 @@ function renderLogsView() {
                     <button class="btn btn-sm" data-edit-pid="${esc(a.payment_id)}" type="button">Change Rooms</button>
                   </div>
                 </div>`;
-              })
-              .join('')}
+        })
+        .join('')}
           </div>`
     }
   `;
@@ -1447,6 +1583,7 @@ $('#saveEditRoomsBtn').addEventListener('click', async () => {
 });
 
 $('#tabAllotBtn').addEventListener('click', () => switchTab('allot'));
+$('#tabWaitingBtn').addEventListener('click', () => switchTab('waiting'));
 $('#tabLogsBtn').addEventListener('click', () => switchTab('logs'));
 
 function openLoginModal() {
@@ -1522,7 +1659,11 @@ if (!operatorToken) {
       localStorage.setItem(OP_META_KEY, JSON.stringify(operatorMeta));
       updateCounterBadge();
     }
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
+loadWaitingSummary();
+setInterval(() => {
+  if (!document.hidden) loadWaitingSummary();
+}, 4000);
 render();
